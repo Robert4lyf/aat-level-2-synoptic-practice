@@ -212,6 +212,7 @@ PLAYERS.forEach(P => {
       if (!D.nodes(el, 'mocknext').length) break;
       D.click(el, 'mocknext');
     }
+    if (D.nodes(el, 'mockconfirm').length) D.click(el, 'mockconfirm');
     ok(seen > 5, `${P.name}: the mock actually ran (${seen} questions walked)`);
     ok(leaked === 0, `${P.name}: never offered under exam conditions (${leaked} leaks)`);
   }
@@ -353,6 +354,7 @@ PLAYERS.forEach(P => {
         if (!D.nodes(el, 'mocknext').length) break;
         D.click(el, 'mocknext');
       }
+      if (D.nodes(el, 'mockconfirm').length) D.click(el, 'mockconfirm');
       len = Math.max(len, n);
     }
     ok(sawRetired > 0, `${P.name}: a mock still asks questions that were put away`);

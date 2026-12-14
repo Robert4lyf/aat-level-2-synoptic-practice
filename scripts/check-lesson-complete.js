@@ -113,6 +113,7 @@ function runToDone(D, el, doneClass) {
     if (el.innerHTML.indexOf('class="' + doneClass + '"') !== -1) return true;
     if (D.nodes(el, 'nextq').length) { D.click(el, 'nextq'); continue; }
     if (D.nodes(el, 'mocknext').length) { D.click(el, 'mocknext'); continue; }
+    if (D.nodes(el, 'mockconfirm').length) { D.click(el, 'mockconfirm'); continue; }
     if (answerAny(D, el)) continue;
     if (D.nodes(el, 'next').length) { D.click(el, 'next'); continue; }
     /* A worked example holds its steps back until asked. There is no Next until

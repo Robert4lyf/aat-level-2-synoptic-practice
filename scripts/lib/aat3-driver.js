@@ -233,4 +233,14 @@ function seedRandom(seed) {
   return () => { Math.random = real; };
 }
 
-module.exports = { ROOT, STORE_KEY, fakeStore, fakeEl, nodes, click, answerCurrent, loadUI, seedRandom };
+/* A timed paper is no longer finished by walking off its last question: the
+   last "Next" opens the submit summary, and only "Submit and mark" marks it.
+   Walkers that used to end on the result screen call this after their loop.
+   Returns true if it submitted. */
+function submitMock(el) {
+  if (!nodes(el, 'mockconfirm').length) return false;
+  click(el, 'mockconfirm');
+  return true;
+}
+
+module.exports = { ROOT, STORE_KEY, fakeStore, fakeEl, nodes, click, answerCurrent, loadUI, seedRandom, submitMock };

@@ -67,6 +67,19 @@
     mockMax: 0,          // timed mock: marks available on the questions graded so far
     mockResults: [],     // timed mock: one record per question answered, for the report and the review
     mockOver: false,     // timed mock: the clock ran out rather than the reader finishing
+    /* ── The question map ──────────────────────────────────────────────────
+       A timed paper is no longer forward-only. Each question keeps its own
+       draft answer, the reader can go back, jump and flag, and NOTHING is
+       graded until the paper is submitted or the clock runs out — at which
+       point the whole paper is marked once, in its original order. */
+    mockDrafts: [],      // timed mock: per question, the answer as last left (snapshotAnswer), or undefined
+    mockFlags: {},       // timed mock: question index -> flagged for review
+    mockVisited: {},     // timed mock: question index -> opened at least once
+    mockSpent: [],       // timed mock: per question, visible milliseconds spent on it
+    mockSpentBad: {},    // timed mock: question index -> a visit was hidden, so its time is not honest
+    mockSummary: false,  // timed mock: the submit summary is showing instead of a question
+    mockMapOpen: true,   // timed mock: the question map is expanded
+    mockMarked: false,   // timed mock: the paper has been through its one marking pass
     /* A mock's exit is guarded, because walking out of a timed paper cannot be
        undone: the clock stops, the paper is never graded and there is no
        result and no review. Held in state rather than opened as a native
@@ -1840,8 +1853,8 @@
       .sort(function (a, b) { return b.weight - a.weight; })[0];
     if (never) {
       return { kind: 'mock', unit: never,
-        title: 'Sit your first ' + never.code + ' mock',
-        why: 'Every lesson read. A timed paper at the exam weighting is the only thing left that ' +
+        title: 'Sit your first ' + never.code + ' timed practice paper',
+        why: 'Every lesson read. A timed paper drawn to AAT\'s outcome weightings is the only thing left that ' +
              'tells you whether it stuck.' };
     }
 
@@ -2855,8 +2868,16 @@
        and under exam conditions grading does not happen until the reader has
        already moved on. There is no branch here that could be forgotten. */
     if (isMock()) {
-      h += '<button class="a3-btn a3-btn-primary a3-wide" data-a3="mocknext">' +
-        (S.qIdx === n - 1 ? 'Finish the paper' : 'Next question') + '</button>';
+      /* Back, flag and forward. Forward on the last question is the way to the
+         submit summary, so the paper can never end without one. */
+      var fl = !!S.mockFlags[S.qIdx];
+      h += '<div class="a3-mocknav">' +
+        '<button class="a3-btn a3-btn-ghost" type="button" data-a3="mockprev"' + (S.qIdx <= 0 ? ' disabled' : '') + '>← Previous</button>' +
+        '<button class="a3-btn a3-btn-ghost a3-mockflag' + (fl ? ' is-on' : '') + '" type="button" data-a3="mockflag"' +
+          ' aria-pressed="' + fl + '">' + (fl ? '⚑ Flagged' : '⚐ Flag') + '</button>' +
+        '<button class="a3-btn a3-btn-primary" type="button" data-a3="mocknext">' +
+          (S.qIdx === n - 1 ? 'Review and submit' : 'Next →') + '</button>' +
+        '</div>';
     } else if (S.answered === null && confOffered(q) && !isCalib()) {
       h += confHtml();
     } else if (S.answered !== null) {
@@ -3317,7 +3338,10 @@
     var r = (S.mockResults || [])[i] || null;
     return {
       i: i, q: q,
-      reached: !!r,
+      /* "Reached" means OPENED now that a paper can be moved round freely:
+         every question has a record once the paper is marked, and one never
+         opened is told apart from one opened and left blank. */
+      reached: !!r && r.visited !== false,
       correct: !!(r && r.correct),
       blank: !r || !gaveAnswer(q, r.given),
       given: r ? r.given : null,
@@ -3380,7 +3404,8 @@
     h += '<ol class="a3-revlist">';
     shown.forEach(function (r) {
       var g = (r.q && r.q.lo) ? 'Outcome ' + r.q.lo : '';
-      var note = !r.reached ? 'not reached' : r.blank ? 'left blank' : '';
+      var note = !r.reached ? 'not opened' : r.blank ? 'left blank' : '';
+      if (r.rec && r.rec.flagged) note = (note ? note + ' · ' : '') + 'flagged';
       /* THE MARK, on anything worth more than one. Without it a six-row grid
          with one slip reads as a bare ✗ beside a missed multiple choice, and
          the reader cannot see that one of them cost a mark and the other cost
@@ -3438,8 +3463,10 @@
     if (row.blank) {
       h += '<div class="a3-revblank">' +
         (row.reached
-          ? 'You left this one blank, so it was marked wrong — as it would be in the assessment.'
-          : 'The clock ran out before you reached this one. It was marked wrong, as it would be in the assessment.') +
+          ? 'You left this one blank, so it was marked wrong.'
+          : S.mockOver
+            ? 'The clock ran out before you opened this one, so it was marked wrong.'
+            : 'You submitted without opening this one, so it was marked wrong.') +
         ' The right answer is shown below.</div>';
     }
     h += questionHtml(row.q, total);
@@ -3478,9 +3505,14 @@
        a score alone tells the reader nothing about where to go next. */
     var weak = '';
     if (isM) {
-      weak = (S.mockOver ? '<div class="a3-done-weak">The clock ran out. Questions not reached count as wrong, ' +
-                           'exactly as they would in the assessment.</div>' : '') +
-        mockReport();
+      weak = (S.mockOver ? '<div class="a3-done-weak">The clock ran out. The paper was marked as you left it, ' +
+                           'and anything unanswered counts as wrong.</div>' : '') +
+        mockReport() +
+        /* THE MARKS ARE THE APP'S. The 70% pass mark is AAT's; the items and
+           the marks on each are this app's own, so a percentage here is a
+           practice score, not a prediction of an AAT result. */
+        '<p class="a3-done-note">App practice marks: this paper\'s questions and the marks on each are set by this app, ' +
+        'not by AAT. The ' + passMark + '% pass mark is AAT\'s.</p>';
     } else if (isP) {
       var missedLos = {};
       (S.practiceMissed || []).forEach(function (q) { missedLos[q.lo] = (missedLos[q.lo] || 0) + 1; });
@@ -4228,10 +4260,9 @@
        know which one you want. */
     h += '<button class="a3-mockpanel" data-a3="startmock">' +
       '<span class="a3-mockpanel-tx">' +
-        '<span class="a3-mockpanel-k">Timed mock · ' + mockMinutes(activeUnit()) + ' min</span>' +
-        '<span class="a3-mockpanel-t">Sit a full paper</span>' +
-        '<span class="a3-mockpanel-m">' + TASKS_PER_MOCK + ' tasks and ' + MOCK_MARKS +
-          ' marks, drawn to the exam weighting. Nothing is revealed until the end.</span>' +
+        '<span class="a3-mockpanel-k">Timed practice paper · ' + durationText(mockMinutes(activeUnit())) + '</span>' +
+        '<span class="a3-mockpanel-t">Sit a timed practice paper</span>' +
+        '<span class="a3-mockpanel-m">' + mockPanelFacts(activeUnit()) + '</span>' +
       '</span>' +
       (mrec.mocks
         ? '<span class="a3-mockpanel-best"><b>' + mrec.mockBest + '%</b>' +
@@ -4405,8 +4436,8 @@
       '<button class="a3-ctx-back" data-a3="exit" aria-label="Leave">' +
         '<span aria-hidden="true">←</span></button>' +
       '<div class="a3-lessonbar-tx">' +
-        '<div class="a3-lessonbar-t">' + (isMock() ? 'Timed mock' : 'Practice') + '</div>' +
-        '<div class="a3-lessonbar-m">Question ' + (S.qIdx + 1) + ' of ' + qs.length +
+        '<div class="a3-lessonbar-t">' + (isMock() ? 'Timed practice paper' : 'Practice') + '</div>' +
+        '<div class="a3-lessonbar-m">' + (isMock() && S.mockSummary ? 'Before you submit' : 'Question ' + (S.qIdx + 1) + ' of ' + qs.length) +
           (isMock() ? '' : ' · ' + practiceLabel()) + '</div>' +
       '</div>' +
       (isMock()
@@ -4415,6 +4446,10 @@
         : '<div class="a3-lessonbar-n">' + pct + '%</div>') +
       '</div>' +
       '<div class="a3-lessonbar-p"><span style="width:' + pct + '%"></span></div>';
+    }
+    if (isMock()) {
+      h += mockMapHtml();
+      if (S.mockSummary) return h + '<article class="a3-sheet' + fresh() + '">' + mockSummaryHtml() + '</article></div>';
     }
     h += '<article class="a3-sheet' + (isEndless() ? ' a3-sheet-endless' : '') + fresh() + '">' +
       questionHtml(qs[S.qIdx], qs.length) + '</article></div>';
@@ -4485,10 +4520,11 @@
     return '<div class="a3-guard" role="presentation">' +
       '<div class="a3-guard-box" role="alertdialog" aria-modal="true" ' +
         'aria-labelledby="a3-guard-t" aria-describedby="a3-guard-d">' +
-        '<h2 class="a3-guard-h" id="a3-guard-t">Leave the mock?</h2>' +
-        '<p class="a3-guard-p" id="a3-guard-d">Your progress on this paper will be lost. ' +
-          'A mock cannot be resumed, so it will not be marked and there will be no result and no review.</p>' +
-        '<p class="a3-guard-note">Questions you have already answered stay in your practice record.</p>' +
+        '<h2 class="a3-guard-h" id="a3-guard-t">Leave the timed paper?</h2>' +
+        '<p class="a3-guard-p" id="a3-guard-d">Your answers on this paper will be lost. ' +
+          'A timed paper cannot be resumed, so it will not be marked and there will be no result and no review.</p>' +
+        '<p class="a3-guard-note">Nothing on this paper has been marked or added to your practice record yet — ' +
+          'that only happens when you submit it.</p>' +
         '<div class="a3-guard-actions">' +
           '<button class="a3-btn a3-btn-primary" data-a3="exitcancel" type="button">Stay in the paper</button>' +
           '<button class="a3-btn a3-btn-quiet" data-a3="exitconfirm" type="button">Leave and lose it</button>' +
@@ -4505,7 +4541,7 @@
      picking an option or submitting an answer all re-render, and none of them
      should yank the page to the top while the reader is mid-card. */
   function posKey() {
-    return [S.screen, S.unit, S.lessonId, S.phase, S.cardIdx, S.qIdx, S.reviewIdx].join('|');
+    return [S.screen, S.unit, S.lessonId, S.phase, S.cardIdx, S.qIdx, S.reviewIdx, S.mockSummary ? 's' : ''].join('|');
   }
   var _lastPos = null;
 
@@ -4898,8 +4934,11 @@
      LENGTH. The assessment's own duration, and enough questions that a reader
      has to pace themselves; a mock that can be finished in twenty minutes
      rehearses nothing about the ninety. */
-  /* THE PAPER'S SHAPE, taken from the assessment rather than from a round
-     number. TPFB is 8 tasks and 80 marks in 90 minutes.
+  /* THE PAPER'S SHAPE — this app's, not AAT's. The specification gives each
+     unit's duration and outcome weightings and no task or mark count (see
+     mockPanelFacts). 8 tasks and 80 marks came from a published TPFB practice
+     paper and are applied to every unit as app metadata; the reader is told
+     so on the practice screen.
 
      WHY BOTH NUMBERS, AND NOT JUST A QUESTION COUNT. A count cannot describe
      this paper. When the bank held six tasks, "24 questions, tasks first" gave
@@ -4921,6 +4960,30 @@
     var u = unitMeta(unitKey);
     return (u && u.assessment && u.assessment.durationMinutes) || 90;
   }
+  /* "2 hr 30 min", not "150 min": the specification says "2 hours 30
+     minutes", and a reader matching the two should not need arithmetic. */
+  function durationText(mins) {
+    var h = Math.floor(mins / 60), m = mins % 60;
+    return (h ? h + ' hr' : '') + (h && m ? ' ' : '') + (m ? m + ' min' : '');
+  }
+
+  /* WHAT THE PRACTICE PAPER IS, SAID WITHOUT BORROWING AAT'S AUTHORITY.
+     Verified against the published Level 3 Diploma specification (v5.13,
+     September 2026, each unit's test specification table): the assessment
+     time, the outcome weightings and the 70% pass mark. Not stated there for
+     ANY unit: how many tasks the assessment has, or how many marks. So the
+     duration is given as AAT's, and the 8 tasks / 80 marks this module sets
+     are given as what they are — this app's own choice, first modelled on a
+     published TPFB practice paper and applied to every unit. The syllabus
+     records the same thing in `assessment.taskCountSource`. */
+  function mockPanelFacts(unitKey) {
+    var u = unitMeta(unitKey) || {};
+    var a = u.assessment || {};
+    return (a.durationMinutes ? durationText(a.durationMinutes) + ' is AAT\'s time for the ' + (u.code || '') + ' assessment. ' : '') +
+      'This app sets the paper: ' + TASKS_PER_MOCK + ' multi-part tasks topped up with shorter questions to about ' +
+      MOCK_MARKS + ' marks, drawn to AAT\'s outcome weightings. That shape is app practice, not a published AAT format. ' +
+      'Nothing is marked until you submit.';
+  }
 
   function startMock() {
     S.practiceUnit = activeUnit();
@@ -4931,12 +4994,232 @@
     S.mockMarks = 0;
     S.mockMax = 0;
     S.mockOver = false;
+    S.mockDrafts = []; S.mockFlags = {}; S.mockVisited = { 0: true };
+    /* Collapsed on a phone: thirty 44px buttons are five rows, and every
+       question opens at the top of the page, so an open map would push each
+       question half a screen down. The counts and "Review and submit" stay
+       visible either way; one tap opens the grid and it stays open. */
+    S.mockSpent = []; S.mockSpentBad = {}; S.mockSummary = false; S.mockMapOpen = !narrowScreen();
+    S.mockMarked = false;
     S.mockEndsAt = Date.now() + mockMinutes(S.practiceUnit) * 60000;
     S.mode = 'mock';
     S.screen = 'quiz';
     S.qIdx = 0; S.score = 0;
     resetQState();
     startMockClock();
+  }
+
+  function narrowScreen() {
+    try { return !!(root.matchMedia && root.matchMedia('(max-width: 600px)').matches); } catch (e) { return false; }
+  }
+
+  /* ── Moving round a timed paper ────────────────────────────────────────────
+     Leaving a question SAVES it and grades nothing. The draft is the same
+     snapshot the review replays (snapshotAnswer), including the shuffled
+     option order, so a question returned to looks exactly as it was left —
+     the same option in the same place, the same blank cell still blank and the
+     same typed zero still zero. */
+  function mockSaveCurrent() {
+    if (!isMock() || S.screen !== 'quiz' || S.mockMarked) return;
+    var i = S.qIdx;
+    S.mockDrafts[i] = snapshotAnswer();
+    if (S.qHidden) S.mockSpentBad[i] = true;
+    /* Time on the submit summary is not time on the question behind it. */
+    else if (S.qShownAt && !S.mockSummary) S.mockSpent[i] = (S.mockSpent[i] || 0) + Math.max(0, Date.now() - S.qShownAt);
+    S.qShownAt = Date.now(); S.qHidden = false;
+  }
+  function mockGo(i) {
+    var qs = currentQuestions();
+    if (!isMock() || S.mockMarked || !(i >= 0 && i < qs.length)) return;
+    mockSaveCurrent();
+    S.qIdx = i;
+    /* restoreAnswer() clears first, so a question never opened arrives blank
+       rather than wearing the previous one's answers. */
+    restoreAnswer(S.mockDrafts[i]);
+    S.mockVisited[i] = true;
+    S.mockSummary = false;
+  }
+
+  /* WHAT THE MAP SAYS ABOUT ONE QUESTION, from its draft alone — never from a
+     grade, because there is none until the paper is submitted.
+
+     'answered' — every part has something in it
+     'partial'  — some parts do and some do not (multi-part types only)
+     'blank'    — nothing at all
+
+     A typed 0 is an answer and an empty box is not: `num` and AATGrid.amount
+     both return null for an empty string and 0 for "0", which is the same
+     distinction the marker draws. An entry grid is answered once any cell
+     holds a figure, because a cell left empty is often the right answer
+     there and the map cannot know which. */
+  function mockState(q, a) {
+    if (!q || !a) return 'blank';
+    var t = q.type || 'mcq';
+    if (!gaveAnswer(q, a)) return 'blank';
+    var full = true;
+    if (t === 'truefalse') full = Object.keys(a.tf || {}).length >= (q.statements || []).length;
+    else if (t === 'gapfill') full = Object.keys(a.gaps || {}).length >= (q.gaps || []).length;
+    else if (t === 'picklist') full = Object.keys(a.pl || {}).length >= (((q.picklist || {}).rows) || []).length;
+    else if (t === 'task') {
+      var G = root.AATGrid;
+      full = (q.parts || []).every(function (p, pi) {
+        if (p.type === 'choice') return a.taskPick && a.taskPick[pi] !== undefined;
+        if (p.type === 'grid') {
+          var cells = gridCells(p);
+          return !!G && cells.length > 0 && cells.every(function (k) { return G.amount((a.eg || {})[k]) !== null; });
+        }
+        return num((a.taskIn || {})[pi]) !== null;
+      });
+    }
+    return full ? 'answered' : 'partial';
+  }
+  /* The current question is read live from S, every other from its draft, so
+     the map can never lag behind what is on screen once it is repainted. */
+  function mockStates() {
+    return currentQuestions().map(function (q, i) {
+      return mockState(q, i === S.qIdx && !S.mockMarked ? snapshotAnswer() : S.mockDrafts[i]);
+    });
+  }
+  var MOCK_STATE_WORD = { answered: 'answered', partial: 'partly answered', blank: 'not answered' };
+  var MOCK_STATE_GLYPH = { answered: '●', partial: '◐', blank: '○' };
+  function mockCellLabel(i, st) {
+    return 'Question ' + (i + 1) + ', ' + MOCK_STATE_WORD[st] + (S.mockFlags[i] ? ', flagged' : '') +
+      (i === S.qIdx && !S.mockSummary ? ', on screen' : '');
+  }
+  function mockCounts(states) {
+    var c = { answered: 0, partial: 0, blank: 0, flagged: 0 };
+    states.forEach(function (st, i) { c[st]++; if (S.mockFlags[i]) c.flagged++; });
+    return c;
+  }
+  function mockCountsText(c, n) {
+    return c.answered + ' of ' + n + ' answered' +
+      (c.partial ? ' · ' + c.partial + ' partly' : '') +
+      ' · ' + c.blank + ' not answered' +
+      ' · ' + c.flagged + ' flagged';
+  }
+
+  /* THE QUESTION MAP. A row of numbered buttons, one per question, each saying
+     its state THREE ways — a glyph, a class and the accessible name — so it
+     survives greyscale, a screen reader and a reader who never learns the
+     colours. Jumping is a button press, not a drag; every button is a real
+     <button> and so takes Tab, Enter and Space with nothing added. */
+  function mockMapHtml() {
+    var qs = currentQuestions();
+    var states = mockStates();
+    var c = mockCounts(states);
+    var h = '<nav class="a3-qmap" aria-label="Question map">' +
+      '<div class="a3-qmap-head">' +
+        '<button class="a3-qmap-toggle" type="button" data-a3="mockmap" aria-expanded="' + (!!S.mockMapOpen) + '"' +
+          ' aria-controls="a3-qmap-grid">' +
+          '<span class="a3-qmap-toggle-t">Question map</span>' +
+          '<span class="a3-qmap-count">' + mockCountsText(c, qs.length) + '</span>' +
+        '</button>' +
+        '<button class="a3-btn a3-btn-ghost a3-qmap-submit" type="button" data-a3="mocksubmit">Review and submit</button>' +
+      '</div>';
+    if (S.mockMapOpen) {
+      h += '<ol class="a3-qmap-grid" id="a3-qmap-grid">';
+      states.forEach(function (st, i) {
+        var cur = i === S.qIdx && !S.mockSummary;
+        h += '<li><button class="a3-qmap-b is-' + st + (S.mockFlags[i] ? ' is-flagged' : '') + (cur ? ' is-current' : '') + '"' +
+          ' type="button" data-a3="mockgo" data-i="' + i + '"' +
+          (cur ? ' aria-current="step"' : '') +
+          ' aria-label="' + esc(mockCellLabel(i, st)) + '">' +
+          '<span class="a3-qmap-n">' + (i + 1) + '</span>' +
+          '<span class="a3-qmap-g" aria-hidden="true">' + MOCK_STATE_GLYPH[st] + (S.mockFlags[i] ? '⚑' : '') + '</span>' +
+          '</button></li>';
+      });
+      h += '</ol>' +
+        '<p class="a3-qmap-key" aria-hidden="true">● answered · ◐ partly · ○ not answered · ⚑ flagged</p>';
+    }
+    return h + '</nav>';
+  }
+
+  /* The map patched in place while the reader types, for the reason the clock
+     is: a repaint per keystroke would take the caret out of the box. Only the
+     current question's button and the counts can have changed. */
+  function paintMockMap() {
+    if (!isMock() || S.mockMarked || !_host || !_host.querySelector) return;
+    var states = mockStates();
+    var st = states[S.qIdx];
+    var b = _host.querySelector('.a3-qmap-b[data-i="' + S.qIdx + '"]');
+    if (b) {
+      b.className = 'a3-qmap-b is-' + st + (S.mockFlags[S.qIdx] ? ' is-flagged' : '') + ' is-current';
+      b.setAttribute('aria-label', mockCellLabel(S.qIdx, st));
+      var g = b.querySelector && b.querySelector('.a3-qmap-g');
+      if (g) g.textContent = MOCK_STATE_GLYPH[st] + (S.mockFlags[S.qIdx] ? '⚑' : '');
+    }
+    var cnt = _host.querySelector('.a3-qmap-count');
+    if (cnt) cnt.textContent = mockCountsText(mockCounts(states), states.length);
+  }
+
+  /* THE SUMMARY BEFORE SUBMITTING. Shown in place of the question, not over
+     it, so the clock keeps running visibly above it and nothing behind it can
+     be typed into by accident. Every question that is not fully answered, and
+     every flagged one, is a button straight back to it. */
+  function mockSummaryHtml() {
+    var qs = currentQuestions();
+    var states = mockStates();
+    var c = mockCounts(states);
+    var notFull = [], flagged = [];
+    states.forEach(function (st, i) {
+      if (st !== 'answered') notFull.push(i);
+      if (S.mockFlags[i]) flagged.push(i);
+    });
+    var jump = function (i) {
+      return '<li><button class="a3-msum-q" type="button" data-a3="mockgo" data-i="' + i + '"' +
+        ' aria-label="' + esc(mockCellLabel(i, states[i])) + ' — go to it">' +
+        (i + 1) + '<span aria-hidden="true"> ' + MOCK_STATE_GLYPH[states[i]] + (S.mockFlags[i] ? '⚑' : '') + '</span></button></li>';
+    };
+    var h = '<section class="a3-msum" aria-labelledby="a3-msum-t">' +
+      '<h2 class="a3-msum-h" id="a3-msum-t">Submit this paper?</h2>' +
+      '<p class="a3-msum-p">' + mockCountsText(c, qs.length) + '.</p>';
+    if (notFull.length) {
+      h += '<p class="a3-msum-warn" role="note">' +
+        (c.blank ? c.blank + (c.blank === 1 ? ' question has' : ' questions have') + ' no answer' : '') +
+        (c.blank && c.partial ? ' and ' : '') +
+        (c.partial ? c.partial + (c.partial === 1 ? ' is' : ' are') + ' only partly answered' : '') +
+        '. Anything left blank is marked wrong when the paper is marked.</p>' +
+        '<h3 class="a3-msum-sh">Not fully answered</h3><ol class="a3-msum-list">' + notFull.map(jump).join('') + '</ol>';
+    } else {
+      h += '<p class="a3-msum-p">Every question has an answer.</p>';
+    }
+    if (flagged.length) {
+      h += '<h3 class="a3-msum-sh">Flagged for review</h3><ol class="a3-msum-list">' + flagged.map(jump).join('') + '</ol>';
+    }
+    h += '<p class="a3-msum-note">Submitting marks the whole paper once, in question order. ' +
+      'Until then nothing is marked or saved to your practice record, and every answer can still be changed.</p>' +
+      '<div class="a3-msum-actions">' +
+        '<button class="a3-btn a3-btn-ghost" type="button" data-a3="mockback">Back to the paper</button>' +
+        '<button class="a3-btn a3-btn-primary" type="button" data-a3="mockconfirm">Submit and mark</button>' +
+      '</div></section>';
+    return h;
+  }
+
+  /* THE ONE MARKING PASS. Every question, in the order the paper was drawn,
+     graded once from its last saved draft by the same marker practice uses.
+     An answer changed five times is counted once, as it was finally left; a
+     question never opened is marked from an empty answer, which is wrong. */
+  function markPaper() {
+    if (S.mockMarked) return;
+    var qs = currentQuestions();
+    var unit = S.practiceUnit || activeUnit();
+    S.mockResults = []; S.mockMarks = 0; S.mockMax = 0; S.score = 0; S.practiceMissed = [];
+    qs.forEach(function (q, i) {
+      restoreAnswer(S.mockDrafts[i] || null);
+      var given = snapshotAnswer();
+      var ok = gradeAnswer(q);
+      var mk = awardMarks(q);
+      S.mockMarks += mk.awarded; S.mockMax += mk.max;
+      if (ok) S.score++; else S.practiceMissed.push(q);
+      S.mockResults.push({ id: q.id, lo: q.lo, correct: ok, given: given, awarded: mk.awarded, max: mk.max,
+        visited: !!S.mockVisited[i], flagged: !!S.mockFlags[i] });
+      recordPractice(unit, q.lo, ok);
+      recordQuestion(unit, q.id, ok);
+      if (!S.mockSpentBad[i] && S.mockSpent[i]) recordPace(unit, q, 'mock', S.mockSpent[i]);
+    });
+    resetQState();
+    S.mockMarked = true;
+    S.mockSummary = false;
   }
 
   function isMock() { return S.mode === 'mock'; }
@@ -5412,6 +5695,11 @@
   }
 
   function settle(q) {
+    /* NOTHING IS GRADED WHILE A TIMED PAPER IS BEING SAT. The submit buttons
+       are not drawn in a mock, but a stale repaint or an Enter key is not a
+       person, and feedback before submission is the one thing a timed paper
+       must not give. */
+    if (isMock()) return rerender();
     /* A CALIBRATION RUN CANNOT BE ANSWERED UNTIL THE READER HAS COMMITTED. The
        guard is here, in the one funnel every type grades through, rather than
        in each of the eight handlers — which is where it would have to be
@@ -5604,28 +5892,13 @@
 
   function finish() {
     var checks = currentQuestions();
-    /* A mock whose clock ran out has a question OPEN — possibly fully answered
-       — that mocknext never banked. Grade it on the way out exactly as
-       mocknext would have: without this the review said "the clock ran out
-       before you reached this one" about the question the reader was looking
-       at, and their answer was discarded unmarked. The length guard means the
-       normal path (mocknext banks the last question, then calls finish) can
-       never grade it twice. */
-    if (S.mode === 'mock' && S.mockResults && S.mockResults.length === S.qIdx && checks[S.qIdx]) {
-      var qOpen = checks[S.qIdx];
-      /* The third and last banking site: the question that was open when the
-         clock ran out. It is graded here rather than by mocknext, so it is
-         timed here too — otherwise the one question a reader ran out of time on
-         is the one the pace record never sees, which is precisely backwards. */
-      bankPace(qOpen, 'mock');
-      var okOpen = gradeAnswer(qOpen);
-      var mOpen = awardMarks(qOpen);
-      S.mockMarks += mOpen.awarded; S.mockMax += mOpen.max;
-      if (okOpen) S.score++; else S.practiceMissed.push(qOpen);
-      S.mockResults.push({ id: qOpen.id, lo: qOpen.lo, correct: okOpen, given: snapshotAnswer(),
-        awarded: mOpen.awarded, max: mOpen.max });
-      recordPractice(S.practiceUnit || activeUnit(), qOpen.lo, okOpen);
-      recordQuestion(S.practiceUnit || activeUnit(), qOpen.id, okOpen);
+    /* A TIMED PAPER IS MARKED HERE, ONCE. Whether the reader submitted or the
+       clock ran out, the question on screen is saved first — it may be fully
+       answered and never left — and then the whole paper goes through
+       markPaper() in its original order. Nothing was graded before this. */
+    if (S.mode === 'mock' && !S.mockMarked) {
+      mockSaveCurrent();
+      markPaper();
     }
     var pct = checks.length ? Math.round((S.score / checks.length) * 100) : 100;
     /* Practice earns XP but records no lesson result. A practice run is not a
@@ -5740,6 +6013,7 @@
         n.addEventListener('change', function () {
           var r = +n.getAttribute('data-r');
           if (n.value === '') delete S.plPicks[r]; else S.plPicks[r] = +n.value;
+          paintMockMap();
         });
         return;
       }
@@ -5750,6 +6024,7 @@
         n.addEventListener('input', function () {
           S.egCells[n.getAttribute('data-c')] = n.value;
           S.calcCell = n.getAttribute('data-c');
+          paintMockMap();
         });
         n.addEventListener('focus', function () { S.calcCell = n.getAttribute('data-c'); });
         return;
@@ -5800,6 +6075,7 @@
             S.calcPart = pi;
             S.calcCell = null;
           }
+          paintMockMap();
         });
         if (act === 'taskinput') {
           n.addEventListener('focus', function () {
@@ -5845,7 +6121,14 @@
     /* The grade buttons sit where the flip button was a moment ago, which is
        the double-tap this guard exists for. */
     flashflip: 1, flashyes: 1, flashno: 1,
-    mocknext: 1, nextq: 1, next: 1 };
+    mocknext: 1, nextq: 1, next: 1,
+    /* "Submit and mark" sits under the finger that pressed "Review and
+       submit" a moment ago; a double tap must not mark the paper. The map's
+       own buttons (mockgo) are NOT guarded: the map does not move when a
+       question changes, so a second tap lands on the same button, and a
+       reader stepping along the map quickly must not have taps dropped. A
+       jump still starts the guard, so it protects the options below it. */
+    mockprev: 1, mockconfirm: 1 };
 
   function num(v) {
     var s = String(v == null ? '' : v).replace(/[£,\s]/g, '');
@@ -5857,7 +6140,7 @@
      read and argue with; a rule like "anything not ending in submit" is a thing
      to be surprised by. */
   var NAV_SOUNDS = {
-    open: 1, openunit: 1, next: 1, back: 1, nextq: 1, mocknext: 1,
+    open: 1, openunit: 1, next: 1, back: 1, nextq: 1, mocknext: 1, mockprev: 1, mockgo: 1,
     startpractice: 1, startmock: 1, practice: 1, retry: 1, donext: 1,
     /* Turning a card over is a move to the next step of the same card, so it
        sounds like one. Grading is not here: it makes the right-or-wrong noise
@@ -5880,7 +6163,8 @@
 
   function handle(act, n, evt) {
     if (GUARDED_ACTS[act] && evt && evt.isTrusted && Date.now() - lastAdvanceAt < GUARD_MS) return;
-    if (act === 'mocknext' || act === 'nextq' || act === 'next') lastAdvanceAt = Date.now();
+    if (act === 'mocknext' || act === 'nextq' || act === 'next' || act === 'mockprev' ||
+        act === 'mockgo' || act === 'mocksubmit') lastAdvanceAt = Date.now();
     var l = lessonById(S.lessonId);
     var cards = (l && l.cards) || [], checks = currentQuestions();
     var card = cards[S.cardIdx] || {};
@@ -6296,28 +6580,52 @@
       if (!tparts.every(partAnswered)) { S.taskNudge = true; return rerender(); }
       return settle(q);
     }
-    /* Moving on IS answering, under exam conditions. The question is graded
-       here, silently, and the reader is told nothing until the paper is over —
-       so this carries the same recording the practice path does, plus the
-       per-question result the report is built from. A question left blank
-       grades as wrong, which is what the assessment does with it. */
+    /* ── The timed paper's navigation ───────────────────────────────────────
+       Moving on is NOT answering any more. Each of these saves the question on
+       screen as a draft and grades nothing; the paper is marked once, by
+       markPaper(), when it is submitted or the clock runs out. */
     if (act === 'mocknext') {
-      /* The mock's own banking site. Nothing is revealed here, so there is no
-         settle() to hang the reading on — the time from render to "move on" IS
-         the time the question took, and the paper is strictly forward-only, so
-         each question is shown once and timed once. */
-      bankPace(q, 'mock');
-      var mCorrect = gradeAnswer(q);
-      var mMark = awardMarks(q);
-      S.mockMarks += mMark.awarded; S.mockMax += mMark.max;
-      if (mCorrect) S.score++; else S.practiceMissed.push(q);
-      S.mockResults.push({ id: q.id, lo: q.lo, correct: mCorrect, given: snapshotAnswer(),
-        awarded: mMark.awarded, max: mMark.max });
-      recordPractice(S.practiceUnit || activeUnit(), q.lo, mCorrect);
-      recordQuestion(S.practiceUnit || activeUnit(), q.id, mCorrect);
-      save();
-      if (S.qIdx === checks.length - 1) { stopMockClock(); finish(); }
-      else { S.qIdx++; resetQState(); }
+      if (!isMock() || S.mockMarked) return;
+      if (S.qIdx >= checks.length - 1) { mockSaveCurrent(); S.mockSummary = true; return rerender(); }
+      mockGo(S.qIdx + 1);
+      return rerender();
+    }
+    if (act === 'mockprev') {
+      if (!isMock() || S.mockMarked || S.qIdx <= 0) return;
+      mockGo(S.qIdx - 1);
+      return rerender();
+    }
+    if (act === 'mockgo') {
+      var gi = +n.getAttribute('data-i');
+      if (!isMock() || S.mockMarked || !(gi >= 0 && gi < checks.length)) return;
+      if (gi === S.qIdx) { S.mockSummary = false; return rerender(); }
+      mockGo(gi);
+      return rerender();
+    }
+    if (act === 'mockflag') {
+      if (!isMock() || S.mockMarked) return;
+      S.mockFlags[S.qIdx] = !S.mockFlags[S.qIdx];
+      if (!S.mockFlags[S.qIdx]) delete S.mockFlags[S.qIdx];
+      return rerender();
+    }
+    if (act === 'mockmap') { S.mockMapOpen = !S.mockMapOpen; return rerender(); }
+    if (act === 'mocksubmit') {
+      if (!isMock() || S.mockMarked) return;
+      mockSaveCurrent();
+      S.mockSummary = true;
+      return rerender();
+    }
+    if (act === 'mockback') {
+      if (!isMock() || S.mockMarked) return;
+      S.mockSummary = false;
+      /* Back to the question that was open, as it was left. */
+      restoreAnswer(S.mockDrafts[S.qIdx]);
+      return rerender();
+    }
+    if (act === 'mockconfirm') {
+      if (!isMock() || S.mockMarked || !S.mockSummary) return;
+      stopMockClock();
+      finish();
       return rerender();
     }
     /* Toggling the retirement does not advance and does not grade — it repaints

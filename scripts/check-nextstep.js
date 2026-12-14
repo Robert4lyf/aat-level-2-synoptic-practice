@@ -233,7 +233,7 @@ const this_lessonIds = () => P3.lessons();
   const noMock = {};
   Object.keys(banks).forEach(u => { noMock[u] = { done: 9999, mocks: u === 'tpfb' ? 0 : 1 }; });
   const e = P3.read(P3.store(noMock));
-  ok(/mock/i.test(e.title || ''), `a first mock outranks mixed practice (said "${e.title}")`);
+  ok(/timed practice paper/i.test(e.title || ''), `a first mock outranks mixed practice (said "${e.title}")`);
 
   const nothing = {};
   Object.keys(banks).forEach(u => { nothing[u] = { done: 9999, mocks: 1 }; });
@@ -355,7 +355,7 @@ const this_lessonIds = () => P3.lessons();
 
   const mockSpec = { tpfb: { done: 9999, mocks: 0 }, faps: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 }, buaw: { done: 9999, mocks: 1 } };
   const mock = P3.read(P3.store(mockSpec));
-  ok(/mock/i.test(mock.title || ''), `a first mock is offered (said "${mock.title}")`);
+  ok(/timed practice paper/i.test(mock.title || ''), `a first mock is offered (said "${mock.title}")`);
   mock.node.fire('click');
   ok(/a3-mockclock/.test(mock.el.innerHTML), 'a mock: one tap starts the timed paper');
   /* Put the clock down. A started mock holds a live setInterval, and in Node
