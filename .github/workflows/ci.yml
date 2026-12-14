@@ -276,3 +276,7 @@ jobs:
         env:
           REQUIRE_PLAYWRIGHT: '1'
         run: npm run check:aat3-navigator
+      - name: FAPS applied case and diagnostic
+        env:
+          REQUIRE_PLAYWRIGHT: '1'
+        run: npm run check:aat3-case

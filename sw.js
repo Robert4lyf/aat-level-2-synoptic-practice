@@ -3,7 +3,7 @@
    Bump CACHE_VERSION whenever you want to force a clean refresh of cached files. */
 'use strict';
 
-var CACHE_VERSION = 'aat-l2-v263';
+var CACHE_VERSION = 'aat-l2-v264';
 
 /* Guitar's and pixel art's files are cached lazily, on first open, rather than
    precached with everything else — the guitar's engine, renderer, audio and
@@ -129,6 +129,7 @@ var CORE_ASSETS = [
   './aat3-buaw-data.js',
   './aat3-glossary-data.js',
   './aat3-misconceptions.js',
+  './aat3-faps-case.js',
   './aat3-ui.js',
   './cips2.html',
   './cips2-styles.css',
