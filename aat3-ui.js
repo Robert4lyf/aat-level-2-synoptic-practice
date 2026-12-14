@@ -574,7 +574,11 @@
     var cur = lessonById(S.lessonId);
     if (cur && cur.isSheet) return;
     try {
-      localStorage.setItem(POS_KEY, JSON.stringify({ unit: activeUnit(), lessonId: S.lessonId, cardIdx: S.cardIdx }));
+      /* The lesson's OWN unit, not whichever unit happens to be active: the
+         two disagreed whenever a lesson was opened from another unit's
+         screen, and a position stamped with the wrong unit is how one unit's
+         Continue came to resume another unit's card. */
+      localStorage.setItem(POS_KEY, JSON.stringify({ unit: unitOfLesson(S.lessonId) || activeUnit(), lessonId: S.lessonId, cardIdx: S.cardIdx }));
     } catch (e) {}
   }
   function readPos() {
@@ -919,13 +923,21 @@
   }
 
   /* What the hero card should open: the lesson the reader was inside, at the
-     card they left — provided it belongs to the unit on screen — and only then
-     the first lesson not yet passed. */
-  function continueTarget() {
+     card they left — provided it belongs to the unit asked about — and only
+     then the first lesson not yet passed. `unitKey` defaults to the unit on
+     screen; the units-screen suggestion asks about each unit by name.
+
+     THE LESSON'S OWN UNIT IS CHECKED, not just the unit stamped on the saved
+     position. Before the dashboard fix a reader could be inside a TPFB lesson
+     while the active unit said FAPS, and savePos() stamped what activeUnit()
+     said — so a stored position can name FAPS and point at a TPFB lesson.
+     Trusting the stamp would have FAPS's Continue resume TPFB's card. */
+  function continueTarget(unitKey) {
+    var u = unitKey || activeUnit();
     var pos = readPos();
-    if (pos && pos.lessonId && pos.unit === activeUnit()) {
+    if (pos && pos.lessonId && pos.unit === u) {
       var l = lessonById(pos.lessonId);
-      if (l && !l.isSheet && !isDone(l.id)) {
+      if (l && !l.isSheet && !isDone(l.id) && unitOfLesson(l.id) === u) {
         /* Clamped against the deck HERE, so the hero label and startLesson()
            cannot disagree — a content release that shortens a lesson must not
            leave the hero promising "back to card 9 of 6". */
@@ -934,7 +946,7 @@
         return { lesson: l, cardIdx: ci };
       }
     }
-    var nx = nextLesson();
+    var nx = nextLessonIn(u);
     return nx ? { lesson: nx, cardIdx: 0 } : null;
   }
 
@@ -1066,6 +1078,49 @@
     }
     return _lessonIndex[id] || null;
   }
+  /* ── Which unit, and what next in it ──────────────────────────────────────
+     TWO QUESTIONS THAT USED TO SHARE ONE NAME. There were two `function
+     nextLesson` declarations in this closure: one took a unit key, the other
+     ignored its arguments and read the unit on screen. Function declarations
+     hoist and the later one wins, so the units-screen suggestion asked "next
+     lesson in FAPS?" and was answered "next lesson in whatever unit is active"
+     — a fresh reader pressed Start FAPS and was handed TPFB's introduction,
+     and Back then dropped them on the FAPS path. Both lessons are titled
+     "Where this unit fits", which is why it went unnoticed.
+
+     So the scoped lookup has its own name and REQUIRES its key, and the
+     active-unit one (nextActiveLesson) delegates to it rather than repeating
+     the walk. check-dashboard-shortcut.js asserts no function in this module
+     is declared twice at the top of the closure. */
+  function nextLessonIn(unitKey) {
+    if (!unitKey) return null;
+    var found = null;
+    allGroups().forEach(function (g) {
+      if (g.unit !== unitKey || found) return;
+      (g.lessons || []).forEach(function (l) {
+        if (!found && !isDone(l.id)) found = l;
+      });
+    });
+    return found;
+  }
+  /* The unit a lesson (or cheat sheet) id belongs to, or null. Ids are
+     globally unique, so this is a lookup rather than a judgement. */
+  var _lessonUnit = null;
+  function unitOfLesson(id) {
+    if (id == null) return null;
+    if (!_lessonUnit) {
+      var m = {};
+      allGroups().forEach(function (g) {
+        (g.lessons || []).forEach(function (l) { m[l.id] = g.unit; });
+        var sh = sheetOf(g);
+        if (sh) m[sh.id] = g.unit;
+      });
+      if (!Object.keys(m).length) return null;
+      _lessonUnit = m;
+    }
+    return _lessonUnit[id] || null;
+  }
+
   function rec(id) { return data.lessons[id] || null; }
   function isDone(id) { var r = rec(id); return !!(r && r.best >= 60); }
   function stars(id) {
@@ -1691,20 +1746,8 @@
   var NUDGE_WEAK_ATTEMPTS = 8;   // below this an accuracy figure is noise
   var NUDGE_WEAK_PCT = 70;       // the pass mark every Level 3 assessment uses
 
-  /* The next unread lesson in a unit, in path order, or null. */
-  function nextLesson(unitKey) {
-    var found = null;
-    allGroups().forEach(function (g) {
-      if (g.unit !== unitKey || found) return;
-      (g.lessons || []).forEach(function (l) {
-        if (!found && !isDone(l.id)) found = l;
-      });
-    });
-    return found;
-  }
-
   function nextStep() {
-    var keys = unitKeys().filter(function (k) { return practiceBank(k).length || nextLesson(k); });
+    var keys = unitKeys().filter(function (k) { return practiceBank(k).length || nextLessonIn(k); });
     if (!keys.length) return null;
 
     var by = keys.map(function (k) {
@@ -1718,7 +1761,11 @@
         rec: practiceRec(k),
         missed: missedQuestions(k).length,
         due: dueQuestions(k).length,
-        lesson: nextLesson(k),
+        /* The unit's OWN continue target — the lesson its path's Continue
+           button would open — so the suggestion and the path cannot name two
+           different lessons for the same unit. Scoped by key: see
+           nextLessonIn() for the shadowing defect this replaced. */
+        lesson: (continueTarget(k) || {}).lesson || null,
         done: p.done,
         lessons: p.lessons,
         complete: p.complete,
@@ -1909,13 +1956,10 @@
 
   /* The next thing to do: the first lesson on the path that has not been
      finished. A study tool whose home screen cannot answer "where was I" makes
-     the reader answer it themselves, by scrolling. */
-  function nextLesson() {
-    var all = lessons();
-    for (var i = 0; i < all.length; i++) {
-      if (!isDone(all[i].id)) return all[i];
-    }
-    return null;
+     the reader answer it themselves, by scrolling. The unit ON SCREEN only —
+     for any other unit, ask nextLessonIn(key). */
+  function nextActiveLesson() {
+    return nextLessonIn(activeUnit());
   }
   function outcomeOf(l) {
     var found = null;
@@ -1955,7 +1999,7 @@
     /* ── The two things you came here to do ──────────────────────────────────
        Continue, and practise. Both above the fold, both one tap, so the long
        scroll below is for browsing rather than for finding your place. */
-    var next = nextLesson();
+    var next = nextActiveLesson();
     h += '<div class="a3-actions">';
     if (next) {
       /* The lesson the reader was INSIDE beats the first lesson not done:
@@ -2109,7 +2153,7 @@
     var ls = (g.lessons || []).slice();
     var sh = sheetOf(g);
     if (sh) ls.push(sh);
-    var nx = nextLesson();
+    var nx = nextActiveLesson();
     var h = '<ol class="a3-track">';
     ls.forEach(function (l) {
       var t = l.isSheet ? 'sheet' : nodeType(l);
@@ -6031,7 +6075,21 @@
     if (act === 'donext') {
       S.unit = n.getAttribute('data-unit');
       var nk = n.getAttribute('data-kind');
-      if (nk === 'lesson') { startLesson(n.getAttribute('data-id')); return rerender(); }
+      if (nk === 'lesson') {
+        /* THE LESSON MUST BELONG TO THE UNIT THE BUTTON NAMED. If it does not
+           — a stale paint, or a future regression in nextStep() — open that
+           unit's own continue target instead, and if it has none, its path.
+           Opening another unit's lesson under this unit's name is the defect
+           this guards, and it is worse than going nowhere. */
+        var nid = n.getAttribute('data-id');
+        if (!lessonById(nid) || unitOfLesson(nid) !== S.unit) {
+          var own = continueTarget(S.unit);
+          nid = own && own.lesson ? own.lesson.id : null;
+        }
+        if (nid) startLesson(nid);
+        else { S.mode = 'lesson'; S.screen = 'path'; S.lessonId = null; }
+        return rerender();
+      }
       if (nk === 'mock') { startMock(); return rerender(); }
       var nlo = n.getAttribute('data-lo');
       startPractice(nlo === 'missed' || nlo === 'refresh' || nlo === 'mix' ? nlo : +nlo);

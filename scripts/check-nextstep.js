@@ -76,12 +76,18 @@ const LEVEL3 = {
     out.tpfb = (M.AAT3_PRACTICE.QUESTIONS || []).filter(q => (q.unitKey || 'tpfb') === 'tpfb');
     out.faps = M.AAT3_FAPS_PRACTICE.QUESTIONS || [];
     out.mats = M.AAT3_MATS_PRACTICE.QUESTIONS || [];
+    /* BUAW too. It was missing, and the "every lesson read" stores below only
+       passed because the units-screen lookup ignored its unit key and read the
+       active unit's path instead — so BUAW's unread lessons were invisible to
+       the recommendation. With that shadowing fixed (see
+       check-dashboard-shortcut.js), "every unit done" has to mean every unit. */
+    out.buaw = M.AAT3_BUAW_PRACTICE.QUESTIONS || [];
     return out;
   },
   lessons() {
     const M = D3.loadUI(D3.fakeStore());
     const out = {};
-    [M.AAT3_LEARN_PATH, M.AAT3_FAPS_PATH, M.AAT3_MATS_PATH].forEach(p => (p || []).forEach(g => {
+    [M.AAT3_LEARN_PATH, M.AAT3_FAPS_PATH, M.AAT3_MATS_PATH, M.AAT3_BUAW_PATH].forEach(p => (p || []).forEach(g => {
       (out[g.unit] || (out[g.unit] = [])).push(...(g.lessons || []).map(l => l.id));
     }));
     return out;
@@ -192,6 +198,7 @@ function namesUnit(r, code) {
 /* ── Level 3 ──────────────────────────────────────────────────────────────── */
 console.log(`${BOLD}Level 3${RESET}`);
 const P3 = LEVEL3;
+const this_lessonIds = () => P3.lessons();
 {
   section('  1. a reader with no history');
   const r = P3.read(P3.store({}));
@@ -290,7 +297,7 @@ const P3 = LEVEL3;
   const los = {};
   los[small.n] = { attempted: 40, correct: 4 };    // 10% right, small stake
   los[big.n] = { attempted: 40, correct: 26 };     // 65% right, large stake
-  const spec = { faps: { done: 9999, mocks: 1, los }, tpfb: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 } };
+  const spec = { faps: { done: 9999, mocks: 1, los }, tpfb: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 }, buaw: { done: 9999, mocks: 1 } };
   const r = P3.read(P3.store(spec));
   const cheap = (100 - 10) * small.weighting, dear = (100 - 65) * big.weighting;
   /* Only asserted when the arithmetic actually makes the big outcome dearer —
@@ -308,7 +315,7 @@ const P3 = LEVEL3;
   const cases = [
     ['a backlog', { tpfb: { wrong: 6, done: 9999, mocks: 1 } }, /questions you had got wrong|got wrong/],
     ['a review queue', { tpfb: { due: 20, done: 9999, mocks: 1 } }, /spaced review/],
-    ['mixed practice', { tpfb: { done: 9999, mocks: 1 }, faps: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 } }, /all outcomes/],
+    ['mixed practice', { tpfb: { done: 9999, mocks: 1 }, faps: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 }, buaw: { done: 9999, mocks: 1 } }, /all outcomes/],
   ];
   cases.forEach(([label, spec, want]) => {
     const r = P3.read(P3.store(spec));
@@ -324,6 +331,12 @@ const P3 = LEVEL3;
   lesson.node.fire('click');
   ok(/a3-lessonbar-t">/.test(lesson.el.innerHTML),
     'a lesson: one tap opens the lesson rather than the path');
+  /* And the lesson it opens is the one it named. A lesson bar alone was all
+     this asserted, which is how the shortcut could open TPFB's introduction
+     under a "Start FAPS" label and stay green. check-dashboard-shortcut.js
+     identifies the lesson from the rendered card; this is the short form. */
+  ok(lesson.node.getAttribute('data-id') === this_lessonIds().tpfb[3],
+    `a lesson: the button carries TPFB's fourth lesson (${lesson.node.getAttribute('data-id')})`);
 
   /* THE RUN OPENS IN THE UNIT THE PANEL NAMED. Every case above happens to be
      in TPFB, which is the unit the screen resets to — so none of them could
@@ -340,7 +353,7 @@ const P3 = LEVEL3;
     `and the question served is MATS's, not the unit that was already open ` +
     `(came from ${P3.unitOnScreen(elsewhere.el)})`);
 
-  const mockSpec = { tpfb: { done: 9999, mocks: 0 }, faps: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 } };
+  const mockSpec = { tpfb: { done: 9999, mocks: 0 }, faps: { done: 9999, mocks: 1 }, mats: { done: 9999, mocks: 1 }, buaw: { done: 9999, mocks: 1 } };
   const mock = P3.read(P3.store(mockSpec));
   ok(/mock/i.test(mock.title || ''), `a first mock is offered (said "${mock.title}")`);
   mock.node.fire('click');
