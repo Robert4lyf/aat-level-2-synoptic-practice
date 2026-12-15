@@ -564,6 +564,48 @@
     return recs;
   }
 
+  /* ── After a full case with nothing to go back to ────────────────────────── */
+
+  var FROM_LESSON = 'L3-FAPS-6E';
+
+  /* The first step of the case whose items are taught in this lesson, read
+     off the same map the suggestions use, or null if none are. */
+  function stepTaughtIn(lessonId) {
+    for (var i = 0; i < STEPS.length; i++) {
+      var pre = STEPS[i].id + '.';
+      if (lessonFor(pre) === lessonId) return STEPS[i];
+      for (var k in LESSON_FOR) if (k.indexOf(pre) === 0 && LESSON_FOR[k] === lessonId) return STEPS[i];
+    }
+    return null;
+  }
+
+  /* The next lesson on the unit's path after the one this case is built on,
+     passing over any the learner has already completed. `order` is the unit's
+     lesson ids in path order and `isDone(id)` is the learner's own progress.
+     `lesson` is null when every later lesson is done: the caller then offers
+     something else and says why, rather than naming a lesson already finished.
+     A suggestion only: it marks nothing complete. */
+  function nextAfter(order, isDone) {
+    var ids = order || [];
+    var at = ids.indexOf(FROM_LESSON);
+    if (at === -1) return null;
+    var skipped = [];
+    for (var i = at + 1; i < ids.length; i++) {
+      if (!isDone(ids[i])) return { lesson: ids[i], step: stepTaughtIn(ids[i]), skipped: skipped };
+      skipped.push(ids[i]);
+    }
+    return { lesson: null, step: null, skipped: skipped };
+  }
+
+  /* Every lesson a step of this case is taught in. */
+  function taughtIn() {
+    var out = [];
+    Object.keys(LESSON_FOR).forEach(function (k) { if (out.indexOf(LESSON_FOR[k]) === -1) out.push(LESSON_FOR[k]); });
+    var ext = lessonFor('extend.');
+    if (out.indexOf(ext) === -1) out.push(ext);
+    return out;
+  }
+
   function maxMarks(stepIds) {
     var n = { calc: CALC_PARTS.length, post: POST_ITEMS.length, extend: extendAskedRows().length, report: REPORT_PARTS.length };
     return (stepIds || STEPS.map(function (s) { return s.id; })).reduce(function (t, id) { return t + n[id]; }, 0);
@@ -572,7 +614,7 @@
   var CASE = {
     id: 'faps-larkspur',
     unit: 'faps',
-    fromLesson: 'L3-FAPS-6E',
+    fromLesson: FROM_LESSON,
     business: 'Larkspur Lighting',
     title: 'Larkspur Lighting: from year-end adjustments to the statements',
     intro: 'Larkspur Lighting is a sole trader that sells and fits lighting. The trial balance below was drawn up at the year end, 31 March 20X6, before any year-end adjustments.',
@@ -584,6 +626,7 @@
     postGrid: postGrid, extendGrid: extendGrid, extendAskedRows: extendAskedRows,
     markCalc: markCalc, markPost: markPost, markExtend: markExtend, markReport: markReport,
     ownProfit: ownProfit, recommend: recommend, maxMarks: maxMarks, money: money, amount: amount,
+    nextAfter: nextAfter, stepTaughtIn: stepTaughtIn, taughtIn: taughtIn,
   };
 
   if (typeof module === 'object' && module.exports) module.exports = { AAT3_FAPS_CASE: CASE };
