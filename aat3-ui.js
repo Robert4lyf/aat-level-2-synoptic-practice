@@ -85,6 +85,10 @@
        nothing about the case is written to the practice record. */
     case: null,
     caseFocus: null,     // after a repaint, the case element to move focus to
+    /* A lesson opened from the case's result: { lesson, prevLesson }. Gives
+       that lesson, and only while it is open, a way back to the same result.
+       startLesson() clears it, so every other way into a lesson is unchanged. */
+    caseLink: null,
     /* A mock's exit is guarded, because walking out of a timed paper cannot be
        undone: the clock stops, the paper is never graded and there is no
        result and no review. Held in state rather than opened as a native
@@ -2242,7 +2246,8 @@
         : '') +
       '<div class="a3-lessonbar-n">' + pct + '%</div>' +
       '</div>' +
-      '<div class="a3-lessonbar-p"><span style="width:' + pct + '%"></span></div>';
+      '<div class="a3-lessonbar-p"><span style="width:' + pct + '%"></span></div>' +
+      caseReturnHtml();
 
     h += '<article class="a3-sheet' + (l.isSheet ? ' a3-cheat' : '') + fresh() + '">';
     if (S.phase === 'teach') {
@@ -3593,6 +3598,8 @@
           ? '<button class="a3-btn a3-btn-primary" data-a3="review">Review the paper</button>' : '') +
         '<button class="a3-btn ' + (isM || caseNextUp ? 'a3-btn-ghost' : 'a3-btn-primary') + '" data-a3="exit">' +
           (isP ? 'More practice' : 'Back to the path') + '</button>' +
+        /* A lesson opened from a case result keeps its way back to it. */
+        (!isP && caseLinkLive() ? '<button class="a3-btn a3-btn-ghost" type="button" data-a3="casereturn">Back to case result</button>' : '') +
         (isM ? '' : '<button class="a3-btn a3-btn-ghost" data-a3="retry">Retry</button>') +
         (isP ? '<button class="a3-btn a3-btn-ghost" data-a3="topath">Back to the path</button>' : '') +
       '</div></div></div>';
@@ -4803,30 +4810,96 @@
     return h + '</section>';
   }
 
+  /* The marks so far, over the steps this run of the case covers. */
+  function caseTotals() {
+    var t = { got: 0, max: 0, ft: 0 };
+    caseStepIds().forEach(function (id) {
+      var r = S.case.res[id];
+      if (r) { t.got += r.marks; t.max += r.max; t.ft += r.ft; }
+    });
+    return t;
+  }
+
+  /* AFTER A FULL CASE WITH NOTHING TO GO BACK TO, a next step rather than a
+     dead end: the next lesson on the FAPS path after the one the case is built
+     on, passing over any the learner has completed — the path's own order and
+     the same "done" the path shows, so it can never disagree with the path.
+     Worked out each time the result is drawn: finish that lesson, come back,
+     and the result names the one after it. When every later lesson is done
+     there is no lesson to name, and the case says so and offers practice on
+     the outcomes its steps are taught in instead. */
+  function caseNextStep() {
+    var C = caseApi();
+    var order = [];
+    allGroups().forEach(function (g) {
+      if (g.unit === C.unit) (g.lessons || []).forEach(function (l) { order.push(l.id); });
+    });
+    return C.nextAfter(order, isDone);
+  }
+  function caseOutcomes() {
+    var C = caseApi(), los = [], taught = C.taughtIn();
+    allGroups().forEach(function (g) {
+      if (g.unit !== C.unit || los.indexOf(g.outcome) !== -1) return;
+      if ((g.lessons || []).some(function (l) { return taught.indexOf(l.id) !== -1; })) los.push(g.outcome);
+    });
+    return los.sort(function (a, b) { return a - b; });
+  }
+  function caseNextHtml(nx) {
+    var C = caseApi();
+    var src = lessonById(C.fromLesson);
+    var after = 'after “' + esc(src ? src.title : C.fromLesson) + '”, the lesson this case is built on';
+    var l = nx && nx.lesson ? lessonById(nx.lesson) : null;
+    if (l) {
+      return '<ol class="a3-case-recs"><li class="a3-case-rec a3-case-next">' +
+        '<span class="a3-case-rec-t" id="a3-case-next-t">' + esc(l.title) + '</span>' +
+        '<span class="a3-case-rec-w">Why this next: it is the next lesson in the FAPS path ' + after +
+          (nx.skipped.length ? ', that you have not completed yet' : '') + '.' +
+          (nx.step ? ' It teaches the work behind step ' + nx.step.n + ' of the case, “' + esc(nx.step.title) + '”.' : '') +
+        '</span>' +
+        '<button class="a3-btn a3-btn-primary" type="button" data-a3="caselesson" data-id="' + esc(l.id) + '"' +
+          ' aria-describedby="a3-case-next-t">Open the next lesson</button></li></ol>';
+    }
+    var los = caseOutcomes();
+    if (!nx || !los.length) return '';
+    return '<ol class="a3-case-recs"><li class="a3-case-rec a3-case-next">' +
+      '<span class="a3-case-rec-t" id="a3-case-next-t">Practice questions: Outcomes ' + esc(loList(los)) + '</span>' +
+      '<span class="a3-case-rec-w">Why this next: you have completed every FAPS lesson ' + after +
+        ', so there is no new lesson to open. These are the outcomes the case’s steps are taught in.</span>' +
+      '<button class="a3-btn a3-btn-primary" type="button" data-a3="casepractice"' +
+        ' aria-describedby="a3-case-next-t">Practise these outcomes</button></li></ol>';
+  }
+
   function caseSummaryHtml() {
     var C = caseApi();
     var ids = caseStepIds();
     var diag = S.case.mode === 'diag';
-    var got = 0, max = 0, ft = 0;
+    var t = caseTotals();
+    var got = t.got, max = t.max, ft = t.ft;
     var rows = ids.map(function (id) {
       var st = C.steps.filter(function (s) { return s.id === id; })[0];
       var r = S.case.res[id];
-      got += r.marks; max += r.max; ft += r.ft;
       return '<tr><th scope="row">Step ' + st.n + ': ' + esc(st.title) + '</th>' +
         '<td class="a3-num">' + r.marks + ' of ' + r.max + (r.ft ? ' (' + r.ft + ' follow-through)' : '') + '</td></tr>';
     }).join('');
     var recs = C.recommend(ids.map(function (id) { return S.case.res[id]; }), S.case.mode);
+    /* ONE PRIMARY ACTION. With a mark missed it is the first lesson the
+       mistakes point to; on a clean diagnostic it is carrying on with the
+       case; on a clean full case it is the next step below. Back and the
+       rest stay, quieter. */
+    var recFirst = recs.length && (!diag || got < max);
+    var nextHtml = !diag && !recs.length ? caseNextHtml(caseNextStep()) : '';
     var recHtml = recs.length
-      ? '<ol class="a3-case-recs">' + recs.map(function (r) {
+      ? '<ol class="a3-case-recs">' + recs.map(function (r, i) {
           var l = lessonById(r.lesson);
           if (!l) return '';
           return '<li class="a3-case-rec"><span class="a3-case-rec-t">' + esc(l.title) + '</span>' +
             '<span class="a3-case-rec-w">Because of: ' + esc(r.why) + '</span>' +
-            '<button class="a3-btn a3-btn-ghost" type="button" data-a3="caselesson" data-id="' + esc(r.lesson) + '">' +
-              'Open the lesson</button></li>';
+            '<button class="a3-btn ' + (recFirst && i === 0 ? 'a3-btn-primary' : 'a3-btn-ghost') + '" type="button"' +
+              ' data-a3="caselesson" data-id="' + esc(r.lesson) + '">Open the lesson</button></li>';
         }).join('') + '</ol>'
-      : '<p class="a3-p">Nothing in this case points you back to a lesson.</p>';
+      : '<p class="a3-p">Nothing in this case points you back to a lesson.</p>' + nextHtml;
     var back = S.case.from === 'lesson' ? 'Back to the path' : 'Back to practice';
+    var backPrimary = !recFirst && !nextHtml && !diag;
     return '<section class="a3-case-sum" aria-labelledby="a3-case-sum-h">' +
       '<h2 class="a3-case-step-h" id="a3-case-sum-h" tabindex="-1">' +
         (diag ? 'Quick diagnostic: what to study next' : 'Case finished: what to study next') + '</h2>' +
@@ -4838,12 +4911,31 @@
       '<p class="a3-done-note">These are this app\'s practice marks for one practice case, not AAT marks, and they do not predict an assessment result.' +
         (ft ? ' A follow-through mark is an app practice mark for carrying your own earlier figure forward correctly; it is not official marking.' : '') + '</p>' +
       '<h3 class="a3-case-h3">Suggested next</h3>' + recHtml +
-      '<p class="a3-case-free">Suggestions only. Nothing is locked, and no lesson has been marked complete.</p>' +
+      '<p class="a3-case-free">Suggestions only. Nothing is locked, and no lesson has been marked complete. ' +
+        'This result is not saved: a lesson opened from here can bring you back to it, but closing or reloading the app clears it.</p>' +
       '<div class="a3-done-actions">' +
-        (diag ? '<button class="a3-btn a3-btn-primary" type="button" data-a3="casecontinue">Carry on with steps 3 and 4</button>' : '') +
-        '<button class="a3-btn ' + (diag ? 'a3-btn-ghost' : 'a3-btn-primary') + '" type="button" data-a3="caseexit">' + back + '</button>' +
+        (diag ? '<button class="a3-btn ' + (recFirst ? 'a3-btn-ghost' : 'a3-btn-primary') + '" type="button" data-a3="casecontinue">Carry on with steps 3 and 4</button>' : '') +
+        '<button class="a3-btn ' + (backPrimary ? 'a3-btn-primary' : 'a3-btn-ghost') + '" type="button" data-a3="caseexit">' + back + '</button>' +
         (diag ? '' : '<button class="a3-btn a3-btn-ghost" type="button" data-a3="caserestart">Work the case again</button>') +
       '</div></section>';
+  }
+
+  /* ── Back to the result, from a lesson opened there ─────────────────────────
+     Only in that lesson, and only while the result it came from is still the
+     one in memory. Not a global button: any other way into a lesson clears the
+     link (startLesson), so normal lesson navigation is untouched. */
+  function caseLinkLive() {
+    return !!(S.caseLink && S.caseLink.lesson === S.lessonId && S.case && S.case.finished && caseApi());
+  }
+  function caseReturnHtml() {
+    if (!caseLinkLive()) return '';
+    var t = caseTotals();
+    return '<div class="a3-casereturn">' +
+      '<button class="a3-btn a3-btn-ghost" type="button" data-a3="casereturn">' +
+        '<span aria-hidden="true">← </span>Back to case result</button>' +
+      '<span class="a3-casereturn-m">' + esc(caseApi().business) + ': ' + t.got + ' of ' + t.max +
+        ' app practice marks. Not saved.</span>' +
+    '</div>';
   }
 
   function renderCase() {
@@ -5033,7 +5125,7 @@
        button that was pressed with the marks, and moving on replaces the whole
        step, so without this a keyboard or screen-reader user is left on the
        document body. Consumed, like scrollToNext, so it acts once. */
-    if (S.caseFocus && S.screen === 'case' && el.querySelector) {
+    if (S.caseFocus && (S.screen === 'case' || S.screen === 'lesson') && el.querySelector) {
       var cf = el.querySelector(S.caseFocus);
       S.caseFocus = null;
       if (cf && cf.focus) { try { cf.focus(); } catch (e) {} }
@@ -6025,6 +6117,7 @@
   }
 
   function startLesson(id) {
+    S.caseLink = null;
     S.mode = 'lesson';
     S.lessonId = id; S.screen = 'lesson'; S.cardIdx = 0; S.phase = 'teach';
     /* Resume the reading position if this is the lesson the reader left. */
@@ -6735,6 +6828,7 @@
          reader who has answered twenty deserves to see how they did rather than
          being dropped back on the picker with nothing. */
       if (isEndless() && S.screen === 'quiz') { endEndless(); return rerender(); }
+      S.caseLink = null;
       S.screen = S.mode === 'practice' ? 'practice' : 'path';
       return rerender();
     }
@@ -6748,7 +6842,12 @@
          still be safe if one is ever reached. */
       if (S.mode === 'mock') startMock();
       else if (S.mode === 'practice') startPractice(S.practiceLo);
-      else startLesson(S.lessonId);
+      else {
+        /* Retrying a lesson opened from a case result keeps its way back. */
+        var keepLink = S.caseLink;
+        startLesson(S.lessonId);
+        if (keepLink && keepLink.lesson === S.lessonId) S.caseLink = keepLink;
+      }
       return rerender();
     }
     if (act === 'practice') { S.mode = 'practice'; S.screen = 'practice'; return rerender(); }
@@ -6877,8 +6976,35 @@
       var cl = n.getAttribute('data-id');
       if (!lessonById(cl) || unitOfLesson(cl) !== (caseApi() || {}).unit) return;
       if (S.case && !S.case.finished) caseSaveStep();
+      var prevLesson = S.lessonId;
       S.unit = caseApi().unit;
       startLesson(cl);
+      if (S.case && S.case.finished) {
+        S.caseLink = { lesson: cl, prevLesson: prevLesson };
+        S.caseFocus = '[data-a3="casereturn"]';
+      }
+      return rerender();
+    }
+    /* Back to the same result, as it was left: the marks, the marked steps,
+       the suggestions and where the case was opened from are all still in
+       S.case, untouched by the lesson. */
+    if (act === 'casereturn') {
+      if (!caseLinkLive()) return;
+      stopSpeaking();
+      S.calcOpen = false;
+      S.lessonId = S.caseLink.prevLesson;
+      S.caseLink = null;
+      S.unit = caseApi().unit;
+      S.mode = S.case.from === 'lesson' ? 'lesson' : 'practice';
+      S.screen = 'case';
+      S.caseFocus = '#a3-case-sum-h';
+      return rerender();
+    }
+    /* The fallback after a clean case once every later lesson is done. */
+    if (act === 'casepractice') {
+      if (!S.case || !S.case.finished || S.case.mode !== 'full') return;
+      S.unit = caseApi().unit;
+      startPractice(caseOutcomes());
       return rerender();
     }
 

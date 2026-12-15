@@ -30,6 +30,16 @@
  *       calculator — and nothing written to the learner's record
  *   §10 in Chromium at 360px and 390px, through subject switcher → Level 3 →
  *       FAPS → Practise, by keyboard (skipped if Playwright is absent)
+ *   §11 after the result: a clean full case names the next unfinished FAPS
+ *       lesson after L3-FAPS-6E (or practice, once every later lesson is
+ *       done); a result with mistakes keeps its suggestion as the primary
+ *       action; a lesson opened from the result, and only that lesson, offers
+ *       "Back to case result", which restores the same result and origin
+ *   §12 the same, in Chromium at 360px and 390px: clean result → next lesson
+ *       and back; drawings missed → L3-FAPS-7E and back, from the lesson and
+ *       from its completion screen; normal lesson entry; the case from a
+ *       lesson and from Practice; the diagnostic carried on; a completed
+ *       successor; every lesson complete
  *
  * Run: node scripts/check-aat3-faps-case.js   (exit 1 on any failure)
  */
@@ -412,6 +422,10 @@ function snapshot(st) {
 }
 function finishLesson(el, id) {
   D.click(el, 'open', n => n.getAttribute('data-id') === id);
+  return runLesson(el);
+}
+/* Through the lesson on screen to its completion screen. */
+function runLesson(el) {
   for (let i = 0; i < 300; i++) {
     if (el.innerHTML.indexOf('class="a3-done"') !== -1) return true;
     if (D.nodes(el, 'nextq').length) { D.click(el, 'nextq'); continue; }
@@ -611,6 +625,215 @@ function finishLesson(el, id) {
     'the case file is precached and loads before the module that draws it');
 }
 
+/* ── §11 ───────────────────────────────────────────────────────────────────── */
+section('11. after the result: the next step, and the way back');
+const fapsOrder = [];
+(FAPS || []).forEach(g => (g.lessons || []).forEach(l => fapsOrder.push(l.id)));
+const fapsTitle = id => { for (const g of FAPS) for (const l of g.lessons || []) if (l.id === id) return l.title; return null; };
+const after6E = fapsOrder.slice(fapsOrder.indexOf(C.fromLesson) + 1);
+{
+  ok(C.fromLesson === 'L3-FAPS-6E' && after6E[0] === 'L3-FAPS-6F', 'in the path, "Extending to the profit and position columns" follows the case\'s source lesson');
+  let nx = C.nextAfter(fapsOrder, () => false);
+  ok(nx.lesson === 'L3-FAPS-6F' && nx.skipped.length === 0 && nx.step && nx.step.id === 'extend',
+    'nothing done: the next step is L3-FAPS-6F, which teaches step 3');
+  nx = C.nextAfter(fapsOrder, id => id === 'L3-FAPS-6F');
+  ok(nx.lesson === 'L3-FAPS-6G' && nx.skipped.join() === 'L3-FAPS-6F', 'L3-FAPS-6F done: the next is L3-FAPS-6G, passing over it');
+  nx = C.nextAfter(fapsOrder, id => ['L3-FAPS-6F', 'L3-FAPS-6G', 'L3-FAPS-6H'].indexOf(id) !== -1);
+  ok(nx.lesson === 'L3-FAPS-7A' && nx.step === null, 'the path\'s own order is followed past what the case touches, with no step claimed');
+  nx = C.nextAfter(fapsOrder, id => id !== 'L3-FAPS-0A' && id !== 'L3-FAPS-1A');
+  ok(nx.lesson === null && nx.skipped.length === after6E.length,
+    'every later lesson done: no lesson is named, and earlier unfinished lessons are not a restart of FAPS');
+  ok(C.nextAfter(fapsOrder, id => id === 'L3-FAPS-6G').lesson === 'L3-FAPS-6F', 'a later lesson done does not skip an earlier one');
+  ok(C.nextAfter(['L3-FAPS-6F'], () => false) === null, 'a path without the source lesson names nothing');
+  ok(C.stepTaughtIn('L3-FAPS-7E').id === 'report' && C.stepTaughtIn('L3-FAPS-6G').id === 'extend' && C.stepTaughtIn('L3-FAPS-8A') === null,
+    'the step a lesson teaches comes from the suggestions\' own map');
+  const t = C.taughtIn();
+  ok(t.indexOf('L3-FAPS-6F') !== -1 && Object.values(C.lessonFor).every(id => t.indexOf(id) !== -1) && t.every(id => lessonIds.has(id)),
+    'the lessons the steps are taught in are every mapped lesson, and all exist');
+}
+function workAll(el, report) {
+  fillCalc(el, rightCalc()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  fillCells(el, rightPostCells()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  fillCells(el, rightExtendCells()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  fillReport(el, report || rightReport()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+}
+const primaries = h => (h.match(/class="a3-btn a3-btn-primary"[^>]*>[^<]*/g) || []);
+const marksTable = h => (/<table class="a3-table a3-case-marks">[\s\S]*?<\/table>/.exec(h) || [''])[0];
+const recsList = h => (/<ol class="a3-case-recs">[\s\S]*?<\/ol>/.exec(h) || [''])[0];
+const barTitle = h => decode((/class="a3-lessonbar-t">([^<]*)</.exec(h) || [])[1] || '');
+const missDrawings = () => { const r = rightReport(); r[4] = '58300'; return r; };
+const seeded = lessons => D.fakeStore({ [D.STORE_KEY]: JSON.stringify({ lessons }) });
+{
+  /* A clean full case, from Practice. */
+  const st = D.fakeStore();
+  const M = D.loadUI(st);
+  const el = D.fakeEl();
+  M.AAT3_UI.reset('practice', 'faps');
+  M.AAT3_UI.mount(el);
+  hit(el, 'casestart', { 'data-mode': 'full' });
+  const before = st.getItem(D.STORE_KEY);
+  workAll(el);
+  let h = el.innerHTML;
+  ok(/Total<\/th><td class="a3-num">29 of 29</.test(h), 'a clean case totals 29 of 29');
+  const p = primaries(h);
+  ok(p.length === 1 && /data-a3="caselesson"/.test(p[0]) && /data-id="L3-FAPS-6F"/.test(p[0]) && /Open the next lesson/.test(p[0]),
+    'its one primary action opens the next lesson, L3-FAPS-6F');
+  ok(/class="a3-case-rec-t" id="a3-case-next-t">Extending to the profit and position columns</.test(h) && /aria-describedby="a3-case-next-t"/.test(h),
+    'which it names, and the button is described by the name');
+  ok(/Why this next: it is the next lesson in the FAPS path after “The adjustments columns”, the lesson this case is built on\. It teaches the work behind step 3 of the case, “Extend the trial balance”\./.test(decode(h)),
+    'saying why it follows the case');
+  ok(/class="a3-btn a3-btn-ghost" type="button" data-a3="caseexit">Back to practice/.test(h) && /data-a3="caserestart">Work the case again/.test(h),
+    'Back and "Work the case again" are still there, quieter');
+  ok(/no lesson has been marked complete/.test(h) && /This result is not saved/.test(h) && !/ready for (the|your) assessment/i.test(h),
+    'nothing is claimed complete, saved or ready');
+  const marks = marksTable(h), next = recsList(h);
+  D.click(el, 'caselesson');
+  h = el.innerHTML;
+  ok(barTitle(h) === fapsTitle('L3-FAPS-6F') && /a3-lessonbar-m">Reading · card 1 of/.test(h), 'it opens L3-FAPS-6F at its first card');
+  ok(D.nodes(el, 'casereturn').length === 1 && /Larkspur Lighting: 29 of 29 app practice marks\. Not saved\./.test(h),
+    'with "Back to case result", and the score it goes back to');
+  /* The lesson keeps its reading position, as any lesson does; the record of
+     progress is untouched. */
+  ok(!(JSON.parse(st.getItem(D.STORE_KEY) || '{}').lessons || {})['L3-FAPS-6F'] && st.getItem(D.STORE_KEY) === before,
+    'opening it completes nothing, and the case wrote nothing to the progress record');
+  D.click(el, 'next');
+  ok(D.nodes(el, 'casereturn').length === 1, 'the way back stays while the lesson is read');
+  D.click(el, 'casereturn');
+  h = el.innerHTML;
+  ok(/Case finished: what to study next/.test(h) && marksTable(h) === marks && recsList(h) === next,
+    'Back to case result restores the same marks and the same next step');
+  ok(/data-a3="caseexit">Back to practice/.test(h), 'and the same origin');
+  D.click(el, 'caseexit');
+  ok(/a3-casepanel/.test(el.innerHTML), 'Back from the result still goes to Practice');
+  D.click(el, 'topath');
+  D.click(el, 'open', n => n.getAttribute('data-id') === 'L3-FAPS-6F');
+  ok(barTitle(el.innerHTML) === fapsTitle('L3-FAPS-6F') && D.nodes(el, 'casereturn').length === 0,
+    'opened from the path, the same lesson has no "Back to case result"');
+}
+{
+  /* Drawings missed: 28 of 29, the capital lesson, and back — from the lesson
+     and from its completion screen. */
+  const st = D.fakeStore();
+  const M = D.loadUI(st);
+  const el = D.fakeEl();
+  M.AAT3_UI.reset('practice', 'faps');
+  M.AAT3_UI.mount(el);
+  hit(el, 'casestart', { 'data-mode': 'full' });
+  workAll(el, missDrawings());
+  let h = el.innerHTML;
+  ok(/Total<\/th><td class="a3-num">28 of 29</.test(h), 'drawings left out of closing capital: 28 of 29');
+  const p = primaries(h);
+  ok(p.length === 1 && /data-id="L3-FAPS-7E"/.test(p[0]) && /Open the lesson/.test(p[0]),
+    'the suggestion, "The capital account of a sole trader", is the one primary action');
+  ok(/The capital account of a sole trader<\/span><span class="a3-case-rec-w">Because of: Capital at 31 March 20X6</.test(h),
+    'with its reason unchanged');
+  ok(!/a3-case-next/.test(h) && /class="a3-btn a3-btn-ghost" type="button" data-a3="caseexit"/.test(h), 'no next-lesson step, and Back is quieter');
+  const marks = marksTable(h), recs = recsList(h);
+  D.click(el, 'caselesson', n => n.getAttribute('data-id') === 'L3-FAPS-7E');
+  ok(barTitle(el.innerHTML) === fapsTitle('L3-FAPS-7E') && D.nodes(el, 'casereturn').length === 1, 'L3-FAPS-7E opens, with the way back');
+  ok(runLesson(el), 'the lesson runs to its completion screen as normal');
+  h = el.innerHTML;
+  ok(D.nodes(el, 'casereturn').length === 1 && /class="a3-btn a3-btn-primary" data-a3="exit">Back to the path/.test(h),
+    'its completion screen offers "Back to case result" too, beside the usual actions');
+  ok((JSON.parse(st.getItem(D.STORE_KEY)).lessons || {})['L3-FAPS-7E'], 'answering the lesson records it as the lesson always does');
+  D.click(el, 'retry');
+  ok(D.nodes(el, 'casereturn').length === 1, 'Retry keeps the way back for the same lesson');
+  D.click(el, 'casereturn');
+  h = el.innerHTML;
+  ok(marksTable(h) === marks && recsList(h) === recs && /28 of 29/.test(h), 'back on the same result: same marks, same suggestion and reason');
+  ok(/a3-case-track-i is-done/.test(h) && (h.match(/a3-case-track-i is-done/g) || []).length === 4, 'with all four steps shown as marked');
+  D.click(el, 'caselesson', n => n.getAttribute('data-id') === 'L3-FAPS-7E');
+  D.click(el, 'exit');
+  ok(/data-a3="open"/.test(el.innerHTML), 'the lesson\'s own back arrow still goes to the path');
+  D.click(el, 'open', n => n.getAttribute('data-id') === 'L3-FAPS-7E');
+  ok(D.nodes(el, 'casereturn').length === 0, 'and reopening it there carries no way back');
+}
+{
+  /* From the lesson: the source lesson's completion screen, with the next
+     lesson already done. */
+  const st = seeded({ 'L3-FAPS-6F': { best: 100 } });
+  const M = D.loadUI(st);
+  const el = D.fakeEl();
+  M.AAT3_UI.mount(el);
+  D.click(el, 'openunit', n => n.getAttribute('data-unit') === 'faps');
+  finishLesson(el, C.fromLesson);
+  D.click(el, 'casestart');
+  workAll(el);
+  let h = el.innerHTML;
+  ok(/data-id="L3-FAPS-6G"/.test(primaries(h)[0] || '') && /that you have not completed yet/.test(h),
+    'L3-FAPS-6F already done: the next step is L3-FAPS-6G, saying why');
+  D.click(el, 'caselesson');
+  ok(barTitle(el.innerHTML) === fapsTitle('L3-FAPS-6G'), 'and opens it');
+  D.click(el, 'casereturn');
+  ok(/data-a3="caseexit">Back to the path/.test(el.innerHTML), 'back on the result, its origin is still the lesson');
+  D.click(el, 'caseexit');
+  ok(/data-a3="open"/.test(el.innerHTML) && !/a3-case-sum/.test(el.innerHTML), 'and Back goes to the path');
+}
+{
+  /* Every FAPS lesson done: no lesson to name, so practice on the outcomes. */
+  const all = {};
+  fapsOrder.forEach(id => { all[id] = { best: 100 }; });
+  const st = seeded(all);
+  const M = D.loadUI(st);
+  const el = D.fakeEl();
+  M.AAT3_UI.reset('practice', 'faps');
+  M.AAT3_UI.mount(el);
+  hit(el, 'casestart', { 'data-mode': 'full' });
+  workAll(el);
+  const h = el.innerHTML;
+  const p = primaries(h);
+  ok(p.length === 1 && /data-a3="casepractice"/.test(p[0]) && D.nodes(el, 'caselesson').length === 0,
+    'every lesson done: the primary action is practice, and no lesson is named');
+  ok(/Practice questions: Outcomes 4, 5, 6 and 7/.test(h) && /you have completed every FAPS lesson after “The adjustments columns”/.test(decode(h)),
+    'on the outcomes the steps are taught in, saying why');
+  D.click(el, 'casepractice');
+  ok(/Question 1 of \d+ · Outcomes 4, 5, 6 and 7/.test(el.innerHTML), 'it starts a practice run on those outcomes');
+}
+{
+  /* The diagnostic: a suggestion first, carrying on still offered, and the
+     final result still reachable from a lesson. */
+  const st = D.fakeStore();
+  const M = D.loadUI(st);
+  const el = D.fakeEl();
+  M.AAT3_UI.reset('practice', 'faps');
+  M.AAT3_UI.mount(el);
+  hit(el, 'casestart', { 'data-mode': 'diag' });
+  const c = rightCalc(); c.picks[3] = 0;
+  fillCalc(el, c); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  fillCells(el, rightPostCells()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  let h = el.innerHTML;
+  ok(primaries(h).length === 1 && /data-id="L3-FAPS-5B"/.test(primaries(h)[0]) &&
+    /class="a3-btn a3-btn-ghost" type="button" data-a3="casecontinue"/.test(h),
+    'a diagnostic with a mistake: the suggestion is primary, carrying on is still offered');
+  D.click(el, 'caselesson');
+  D.click(el, 'casereturn');
+  ok(/Quick diagnostic: what to study next/.test(el.innerHTML) && /10 of 11/.test(el.innerHTML), 'back on the same diagnostic result');
+  D.click(el, 'casecontinue');
+  ok(/Step 3 of 4/.test(text(el.innerHTML)), 'and it carries on into step 3');
+  fillCells(el, rightExtendCells()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  fillReport(el, rightReport()); D.click(el, 'casesubmit'); D.click(el, 'casenext');
+  h = el.innerHTML;
+  ok(/Case finished/.test(h) && /28 of 29/.test(h) && /data-id="L3-FAPS-5B"/.test(primaries(h)[0] || ''), 'to a final result of 28 of 29');
+  D.click(el, 'caselesson');
+  D.click(el, 'casereturn');
+  ok(/Case finished/.test(el.innerHTML) && /28 of 29/.test(el.innerHTML), 'which a lesson opened from it can come back to');
+  /* A clean diagnostic still leads with carrying on. */
+  const st2 = D.fakeStore();
+  const M2 = D.loadUI(st2);
+  const el2 = D.fakeEl();
+  M2.AAT3_UI.reset('practice', 'faps');
+  M2.AAT3_UI.mount(el2);
+  hit(el2, 'casestart', { 'data-mode': 'diag' });
+  fillCalc(el2, rightCalc()); D.click(el2, 'casesubmit'); D.click(el2, 'casenext');
+  fillCells(el2, rightPostCells()); D.click(el2, 'casesubmit'); D.click(el2, 'casenext');
+  const p2 = primaries(el2.innerHTML);
+  ok(p2.length === 1 && /data-a3="casecontinue"/.test(p2[0]), 'a clean diagnostic keeps "Carry on with steps 3 and 4" as its primary action');
+}
+{
+  const src = fs.readFileSync(path.join(D.ROOT, 'aat3-ui.js'), 'utf8');
+  ok(/function startLesson\(id\) \{\s*S\.caseLink = null;/.test(src), 'every way into a lesson clears the link back to a case');
+}
+
 /* ── §10 ───────────────────────────────────────────────────────────────────── */
 async function browser() {
   section('10. in Chromium, at phone widths, by keyboard');
@@ -759,10 +982,275 @@ async function browser() {
       ok(/Work the case/.test(await page.textContent('.a3-casepanel')), `${tag}: back on the practice screen, the case can be started again`);
       await ctx.close();
     }
+    await afterResultInBrowser(br, port, external, shot);
     ok(external.length === 0, `no request left the local server${external.length ? ' — ' + external.slice(0, 3).join(', ') : ''}`);
   } finally {
     await br.close();
     srv.close();
+  }
+}
+
+/* ── §12 ───────────────────────────────────────────────────────────────────── */
+async function afterResultInBrowser(br, port, external, shot) {
+  section('12. after the result, in Chromium at 360px and 390px');
+  const base = `http://127.0.0.1:${port}`;
+  const allDone = {};
+  fapsOrder.forEach(id => { allDone[id] = { best: 100 }; });
+
+  async function phone(vp, lessons) {
+    const ctx = await br.newContext({ viewport: vp, serviceWorkers: 'block', hasTouch: true });
+    await ctx.route('**/*', route => {
+      const u = route.request().url();
+      if (u.startsWith(base + '/')) return route.continue();
+      external.push(u); return route.abort();
+    });
+    const page = await ctx.newPage();
+    page.on('pageerror', e => ok(false, `${vp.width}px: page error: ${e.message}`));
+    await page.addInitScript(seed => {
+      if (sessionStorage.getItem('__seeded')) return;
+      sessionStorage.setItem('__seeded', '1');
+      localStorage.clear();
+      localStorage.setItem('aatPrep_v2', JSON.stringify({ settings: { seenSplash: true } }));
+      if (seed) localStorage.setItem('prep_v2_aat3', JSON.stringify({ lessons: seed }));
+    }, lessons || null);
+    await page.goto(`${base}/index.html`, { waitUntil: 'load' });
+    await page.click('#subjectSwitcherBtn');
+    await page.click('[data-switch-subject="aat3"]');
+    await page.click('[data-a3="openunit"][data-unit="faps"]');
+    await page.waitForSelector('[data-a3="open"]');
+    return { ctx, page };
+  }
+  const pause = page => page.waitForTimeout(400);
+  async function markAndNext(page) {
+    await pause(page);
+    await page.click('[data-a3="casesubmit"]');
+    await page.waitForSelector('.a3-case-score');
+    await pause(page);
+    await page.click('[data-a3="casenext"]');
+  }
+  async function stepCalc(page, calc) {
+    await page.waitForSelector('#a3-case-step-h');
+    await pause(page);
+    for (const [i, v] of Object.entries(calc.inputs)) await page.fill(`[data-a3="taskinput"][data-p="${i}"]`, v);
+    for (const [i, o] of Object.entries(calc.picks)) await page.click(`[data-a3="taskpick"][data-p="${i}"][data-o="${o}"]`);
+    await markAndNext(page);
+  }
+  async function stepCells(page, cells) {
+    await page.waitForSelector('[data-a3="egcell"]');
+    for (const [k, v] of Object.entries(cells)) if (v !== '') await page.fill(`[data-a3="egcell"][data-c="${k}"]`, v);
+    await markAndNext(page);
+  }
+  async function stepReport(page, report) {
+    await page.waitForSelector('.a3-case-own');
+    for (const [i, v] of Object.entries(report)) await page.fill(`[data-a3="taskinput"][data-p="${i}"]`, v);
+    await markAndNext(page);
+    await page.waitForSelector('.a3-case-sum');
+  }
+  async function workCase(page, report) {
+    await stepCalc(page, rightCalc());
+    await stepCells(page, rightPostCells());
+    await stepCells(page, rightExtendCells());
+    await stepReport(page, report || rightReport());
+  }
+  /* Any lesson, through to its completion screen, the way a reader would. */
+  async function runLessonB(page) {
+    for (let i = 0; i < 80; i++) {
+      await pause(page);
+      if (await page.$('.a3-done')) return true;
+      const has = sel => page.$(sel);
+      if (await has('[data-a3="nextq"]')) { await page.click('[data-a3="nextq"]'); continue; }
+      if (await has('[data-a3="trycheck"]')) {
+        await page.fill('[data-a3="tryinput"]', '1'); await page.click('[data-a3="trycheck"]'); continue;
+      }
+      if (await has('[data-a3="next"]')) { await page.click('[data-a3="next"]'); continue; }
+      if (await has('[data-a3="stepall"]')) { await page.click('[data-a3="stepall"]'); continue; }
+      if (await has('[data-a3="step"]')) { await page.click('[data-a3="step"]'); continue; }
+      if (await has('[data-a3="ans"]')) { await page.click('[data-a3="ans"] >> nth=0'); continue; }
+      if (await has('[data-a3="tfsubmit"]')) {
+        const rows = await page.$$eval('[data-a3="tf"][data-v="true"]', ns => ns.map(n => n.getAttribute('data-s')));
+        for (const r of rows) await page.click(`[data-a3="tf"][data-s="${r}"][data-v="true"]`);
+        await page.click('[data-a3="tfsubmit"]'); continue;
+      }
+      if (await has('[data-a3="numsubmit"]')) {
+        await page.fill('[data-a3="numinput"]', '0'); await page.click('[data-a3="numsubmit"]'); continue;
+      }
+      return false;
+    }
+    return false;
+  }
+  const overflow = page => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  /* Every visible button in these places is a real, enabled, 44px target. */
+  const badButtons = (page, sel) => page.$$eval(sel, bs => bs
+    .filter(b => b.offsetParent !== null && (b.disabled || b.offsetHeight < 44 || b.offsetWidth < 44))
+    .map(b => b.textContent.trim()));
+  const focusIs = (page, sel) => page.evaluate(q => !!document.activeElement && document.activeElement.matches(q), sel);
+  const txt = (page, sel) => page.$eval(sel, n => n.textContent.replace(/\s+/g, ' ').trim());
+  const record = page => page.evaluate(() => JSON.parse(localStorage.getItem('prep_v2_aat3') || '{}'));
+  const firstCard = id => { for (const g of FAPS) for (const l of g.lessons || []) if (l.id === id) return l.cards[0].h; return null; };
+  async function inLesson(page, id, tag) {
+    await page.waitForSelector('.a3-lessonbar-t');
+    const t = await txt(page, '.a3-lessonbar-t');
+    const h = await page.textContent('.a3-sheet');
+    return t === fapsTitle(id) && h.indexOf(firstCard(id)) !== -1 && unitOfId(id) === 'faps';
+  }
+  const unitOfId = id => { for (const g of FAPS) for (const l of g.lessons || []) if (l.id === id) return g.unit; return null; };
+
+  for (const vp of [{ width: 360, height: 740 }, { width: 390, height: 844 }]) {
+    const tag = `${vp.width}px`;
+
+    /* (1) A clean case from Practice, the next lesson, and back. Then (3)
+       normal entry, and (2) drawings missed — in one fresh profile. */
+    {
+      const { ctx, page } = await phone(vp);
+      await page.click('[data-a3="practice"]');
+      await page.click('[data-a3="casestart"][data-mode="full"]');
+      const recBefore = await page.evaluate(() => localStorage.getItem('prep_v2_aat3'));
+      await workCase(page);
+      ok(/29 of 29/.test(await txt(page, '.a3-case-marks tfoot')), `${tag}: a clean case totals 29 of 29`);
+      const prim = await page.$$eval('.a3-case-sum .a3-btn-primary', bs => bs.map(b => [b.getAttribute('data-a3'), b.getAttribute('data-id'), b.textContent.trim()]));
+      ok(prim.length === 1 && prim[0][0] === 'caselesson' && prim[0][1] === 'L3-FAPS-6F' && prim[0][2] === 'Open the next lesson',
+        `${tag}: one primary action, "Open the next lesson" (L3-FAPS-6F)`);
+      const nextTxt = await txt(page, '.a3-case-next');
+      ok(nextTxt.indexOf(fapsTitle('L3-FAPS-6F')) === 0 && /Why this next: it is the next lesson in the FAPS path after “The adjustments columns”/.test(nextTxt) &&
+        /step 3 of the case/.test(nextTxt), `${tag}: it names the lesson and says why it follows the case`);
+      ok(/Back to practice/.test(await txt(page, '.a3-case-sum [data-a3="caseexit"]')) && !!(await page.$('.a3-case-sum [data-a3="caserestart"]')),
+        `${tag}: Back and "Work the case again" are still offered`);
+      ok((await overflow(page)) <= 1, `${tag}: the result does not scroll sideways`);
+      const bad = await badButtons(page, '.a3-case-sum .a3-btn');
+      ok(bad.length === 0, `${tag}: every button on the result is an enabled 44px target${bad.length ? ' — ' + bad.join(', ') : ''}`);
+      await shot(page, `next-clean-result-${tag}.png`);
+      const marks = await txt(page, '.a3-case-marks');
+      await page.focus('.a3-case-next [data-a3="caselesson"]');
+      await page.keyboard.press('Enter');
+      ok(await inLesson(page, 'L3-FAPS-6F'), `${tag}: Enter opens L3-FAPS-6F, a FAPS lesson, at its first card`);
+      ok(await focusIs(page, '[data-a3="casereturn"]'), `${tag}: focus lands on "Back to case result"`);
+      ok(/^← ?Back to case result$/.test(await txt(page, '[data-a3="casereturn"]')) && /29 of 29 app practice marks/.test(await txt(page, '.a3-casereturn')),
+        `${tag}: the way back names itself and the score`);
+      const rec = await record(page);
+      ok(!(rec.lessons || {})['L3-FAPS-6F'] && JSON.stringify(rec) === JSON.stringify(JSON.parse(recBefore || '{}')),
+        `${tag}: before any answer, no completion is recorded and the record is unchanged`);
+      ok((await overflow(page)) <= 1 && (await badButtons(page, '.a3-casereturn .a3-btn')).length === 0,
+        `${tag}: the lesson with the way back does not scroll sideways, and its button is a 44px target`);
+      await shot(page, `next-lesson-return-${tag}.png`);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.a3-case-sum');
+      ok(await focusIs(page, '#a3-case-sum-h'), `${tag}: Enter goes back, with focus on the result heading`);
+      ok((await txt(page, '.a3-case-marks')) === marks && (await txt(page, '.a3-case-next')) === nextTxt,
+        `${tag}: the same marks and the same next step`);
+
+      /* (3) The origin, then normal lesson entry. */
+      await page.click('.a3-case-sum [data-a3="caseexit"]');
+      await page.waitForSelector('.a3-casepanel');
+      ok(true, `${tag}: Back from the result goes to Practice, where the case came from`);
+      await page.click('.a3-ctx-back[data-a3="topath"], [data-a3="topath"] >> nth=0');
+      await page.click('[data-a3="open"][data-id="L3-FAPS-6F"]');
+      ok(await inLesson(page, 'L3-FAPS-6F') && !(await page.$('[data-a3="casereturn"]')),
+        `${tag}: opened from the path, the lesson has no "Back to case result"`);
+      await page.click('[data-a3="exit"]');
+
+      /* (2) Drawings missed. */
+      await page.click('[data-a3="practice"]');
+      await page.click('[data-a3="casestart"][data-mode="full"]');
+      const r = rightReport(); r[4] = '58300';
+      await workCase(page, r);
+      ok(/28 of 29/.test(await txt(page, '.a3-case-marks tfoot')), `${tag}: drawings left out of closing capital: 28 of 29`);
+      const prim2 = await page.$$eval('.a3-case-sum .a3-btn-primary', bs => bs.map(b => b.getAttribute('data-id')));
+      const recTxt = await txt(page, '.a3-case-recs');
+      ok(prim2.join() === 'L3-FAPS-7E' && recTxt.indexOf('The capital account of a sole trader') === 0 &&
+        /Because of: Capital at 31 March 20X6/.test(recTxt), `${tag}: L3-FAPS-7E is the one primary action, with its reason`);
+      const marks2 = await txt(page, '.a3-case-marks');
+      await shot(page, `next-drawings-result-${tag}.png`);
+      await page.click('[data-a3="caselesson"][data-id="L3-FAPS-7E"]');
+      ok(await inLesson(page, 'L3-FAPS-7E'), `${tag}: it opens L3-FAPS-7E`);
+      ok(!((await record(page)).lessons || {})['L3-FAPS-7E'], `${tag}: with no completion recorded before answering`);
+      await page.click('[data-a3="casereturn"]');
+      await page.waitForSelector('.a3-case-sum');
+      ok((await txt(page, '.a3-case-marks')) === marks2 && (await txt(page, '.a3-case-recs')) === recTxt,
+        `${tag}: back on the same result — same score, steps and reason`);
+      ok((await page.$$('.a3-case-track-i.is-done')).length === 4, `${tag}: with all four steps marked`);
+      /* Through the lesson, and back from its completion screen. */
+      await page.click('[data-a3="caselesson"][data-id="L3-FAPS-7E"]');
+      ok(await runLessonB(page), `${tag}: L3-FAPS-7E runs to its completion screen`);
+      const doneBad = await badButtons(page, '.a3-done .a3-btn');
+      const doneDims = await page.$$eval('.a3-done .a3-btn', bs => bs.map(b => b.textContent.trim() + ':' + b.offsetWidth + 'x' + b.offsetHeight));
+      ok(!!(await page.$('.a3-done [data-a3="casereturn"]')), `${tag}: which offers "Back to case result"`);
+      ok(doneBad.length === 0 && (await overflow(page)) <= 1,
+        `${tag}: every button there is a 44px target, no sideways scroll${doneBad.length ? ' — ' + doneDims.join(', ') : ''}`);
+      await shot(page, `next-lesson-done-return-${tag}.png`);
+      await page.click('.a3-done [data-a3="casereturn"]');
+      await page.waitForSelector('.a3-case-sum');
+      ok((await txt(page, '.a3-case-marks')) === marks2 && (await txt(page, '.a3-case-recs')) === recTxt &&
+        (await focusIs(page, '#a3-case-sum-h')), `${tag}: and back to the same result, focus on its heading`);
+
+      /* The diagnostic: a suggestion, the way back, then carrying on. */
+      await page.click('.a3-case-sum [data-a3="caseexit"]');
+      await page.waitForSelector('.a3-casepanel');
+      await page.click('[data-a3="casestart"][data-mode="diag"]');
+      const c = rightCalc(); c.picks[3] = 0;
+      await stepCalc(page, c);
+      await stepCells(page, rightPostCells());
+      await page.waitForSelector('.a3-case-sum');
+      ok(/10 of 11/.test(await txt(page, '.a3-case-marks tfoot')) &&
+        (await page.$$eval('.a3-case-sum .a3-btn-primary', bs => bs.map(b => b.getAttribute('data-id')))).join() === 'L3-FAPS-5B' &&
+        !!(await page.$('.a3-case-sum .a3-btn-ghost[data-a3="casecontinue"]')),
+        `${tag}: diagnostic 10 of 11: its suggestion is primary, carrying on is still offered`);
+      await page.click('[data-a3="caselesson"][data-id="L3-FAPS-5B"]');
+      await page.click('[data-a3="casereturn"]');
+      await page.waitForSelector('[data-a3="casecontinue"]');
+      await page.click('[data-a3="casecontinue"]');
+      await page.waitForSelector('#a3-case-step-h');
+      ok(/Step 3 of 4/.test(await txt(page, '#a3-case-step-h')), `${tag}: after going back, the diagnostic carries on into step 3`);
+      await stepCells(page, rightExtendCells());
+      await stepReport(page, rightReport());
+      ok(/Case finished/.test(await txt(page, '#a3-case-sum-h')) && /28 of 29/.test(await txt(page, '.a3-case-marks tfoot')),
+        `${tag}: to the final result, 28 of 29`);
+      await page.click('[data-a3="caselesson"][data-id="L3-FAPS-5B"]');
+      await page.click('[data-a3="casereturn"]');
+      await page.waitForSelector('.a3-case-sum');
+      ok(/Case finished/.test(await txt(page, '#a3-case-sum-h')), `${tag}: and the final result is still there to come back to`);
+      await ctx.close();
+    }
+
+    /* (4) A completed successor, with the case opened from the lesson. */
+    {
+      const { ctx, page } = await phone(vp, { 'L3-FAPS-6F': { best: 100 } });
+      await page.click(`[data-a3="open"][data-id="${C.fromLesson}"]`);
+      ok(await runLessonB(page), `${tag}: "The adjustments columns" runs to its completion screen`);
+      await page.click('.a3-done [data-a3="casestart"][data-mode="full"]');
+      await workCase(page);
+      const nx = await txt(page, '.a3-case-next');
+      ok(nx.indexOf(fapsTitle('L3-FAPS-6G')) === 0 && /that you have not completed yet/.test(nx) &&
+        (await page.$$eval('.a3-case-sum .a3-btn-primary', bs => bs.map(b => b.getAttribute('data-id')))).join() === 'L3-FAPS-6G',
+        `${tag}: L3-FAPS-6F already done: the next step is L3-FAPS-6G, saying why`);
+      await page.click('.a3-case-next [data-a3="caselesson"]');
+      ok(await inLesson(page, 'L3-FAPS-6G'), `${tag}: and opens it`);
+      await page.click('[data-a3="casereturn"]');
+      await page.waitForSelector('.a3-case-sum');
+      ok(/Back to the path/.test(await txt(page, '.a3-case-sum [data-a3="caseexit"]')), `${tag}: the result still knows it came from the lesson`);
+      await page.click('.a3-case-sum [data-a3="caseexit"]');
+      await page.waitForSelector('[data-a3="open"]');
+      ok(!(await page.$('.a3-case')), `${tag}: and Back goes to the path`);
+      await ctx.close();
+    }
+
+    /* (4) Every FAPS lesson complete: practice, said plainly. */
+    {
+      const { ctx, page } = await phone(vp, allDone);
+      await page.click('[data-a3="practice"]');
+      await page.click('[data-a3="casestart"][data-mode="full"]');
+      await workCase(page);
+      const nx = await txt(page, '.a3-case-next');
+      ok(/^Practice questions: Outcomes 4, 5, 6 and 7/.test(nx) && /you have completed every FAPS lesson after “The adjustments columns”/.test(nx) &&
+        !(await page.$('[data-a3="caselesson"]')), `${tag}: every lesson done: practice on Outcomes 4–7, no lesson named, saying why`);
+      ok((await overflow(page)) <= 1 && (await badButtons(page, '.a3-case-sum .a3-btn')).length === 0,
+        `${tag}: no sideways scroll, every button a 44px target`);
+      await shot(page, `next-all-done-${tag}.png`);
+      await page.focus('[data-a3="casepractice"]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.a3-lessonbar-m');
+      ok(/Question 1 of \d+ · Outcomes 4, 5, 6 and 7/.test(await txt(page, '.a3-lessonbar-m')), `${tag}: Enter starts that practice run`);
+      await ctx.close();
+    }
   }
 }
 

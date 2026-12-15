@@ -152,3 +152,31 @@ follow-through rules, the recommendations, the screens through the module (the
 lesson's completion screen, leave and resume, the calculator, the diagnostic,
 no storage writes), and a keyboard run in Chromium at 360px and 390px reached
 through the subject switcher.
+
+### After the result
+
+- **A clean full case** (no mark missed) now has one primary next step: the
+  next lesson on the FAPS path after "The adjustments columns" (L3-FAPS-6E)
+  that the learner has not completed — L3-FAPS-6F for a learner who has not
+  done it. The path's own order and the path's own "done" decide it, so the
+  two cannot disagree. The reason names L3-FAPS-6E and, where the case's own
+  lesson map says so, the step the lesson teaches. If every later FAPS lesson
+  is done, no lesson is named: the case says so and offers a practice run on
+  Outcomes 4–7, the outcomes its steps are taught in. Back and "Work the case
+  again" stay, as quieter buttons.
+- **A result with a mark missed** keeps its suggestions and reasons unchanged;
+  the first suggestion is now the primary action. A diagnostic with a mistake
+  does the same and still offers "Carry on with steps 3 and 4"; a clean
+  diagnostic still leads with carrying on.
+- **Back to case result.** A lesson opened from the result — a suggestion or
+  the next-lesson button — shows "Back to case result" under its lesson bar
+  and on its completion screen. It returns to the same result: score, marked
+  steps, suggestions and where the case was opened from. It is held in memory
+  only; the result says it is not saved and that reloading clears it. Any
+  other way into a lesson clears the link, so the button is never global, and
+  the lesson's own back arrow and progress work as before.
+- Neither the case nor opening a lesson from it records any completion;
+  answering the lesson records it as any lesson does.
+
+`scripts/check-aat3-faps-case.js` §11–§12 cover this through the module and in
+Chromium at 360px and 390px.
