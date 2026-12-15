@@ -67,6 +67,24 @@
     mockMax: 0,          // timed mock: marks available on the questions graded so far
     mockResults: [],     // timed mock: one record per question answered, for the report and the review
     mockOver: false,     // timed mock: the clock ran out rather than the reader finishing
+    /* ── The question map ──────────────────────────────────────────────────
+       A timed paper is no longer forward-only. Each question keeps its own
+       draft answer, the reader can go back, jump and flag, and NOTHING is
+       graded until the paper is submitted or the clock runs out — at which
+       point the whole paper is marked once, in its original order. */
+    mockDrafts: [],      // timed mock: per question, the answer as last left (snapshotAnswer), or undefined
+    mockFlags: {},       // timed mock: question index -> flagged for review
+    mockVisited: {},     // timed mock: question index -> opened at least once
+    mockSpent: [],       // timed mock: per question, visible milliseconds spent on it
+    mockSpentBad: {},    // timed mock: question index -> a visit was hidden, so its time is not honest
+    mockSummary: false,  // timed mock: the submit summary is showing instead of a question
+    mockMapOpen: true,   // timed mock: the question map is expanded
+    mockMarked: false,   // timed mock: the paper has been through its one marking pass
+    /* The FAPS applied case (aat3-faps-case.js): which mode, which step, the
+       reader's answers per step and each step's marks. Held in memory only —
+       nothing about the case is written to the practice record. */
+    case: null,
+    caseFocus: null,     // after a repaint, the case element to move focus to
     /* A mock's exit is guarded, because walking out of a timed paper cannot be
        undone: the clock stops, the paper is never graded and there is no
        result and no review. Held in state rather than opened as a native
@@ -574,7 +592,11 @@
     var cur = lessonById(S.lessonId);
     if (cur && cur.isSheet) return;
     try {
-      localStorage.setItem(POS_KEY, JSON.stringify({ unit: activeUnit(), lessonId: S.lessonId, cardIdx: S.cardIdx }));
+      /* The lesson's OWN unit, not whichever unit happens to be active: the
+         two disagreed whenever a lesson was opened from another unit's
+         screen, and a position stamped with the wrong unit is how one unit's
+         Continue came to resume another unit's card. */
+      localStorage.setItem(POS_KEY, JSON.stringify({ unit: unitOfLesson(S.lessonId) || activeUnit(), lessonId: S.lessonId, cardIdx: S.cardIdx }));
     } catch (e) {}
   }
   function readPos() {
@@ -919,13 +941,21 @@
   }
 
   /* What the hero card should open: the lesson the reader was inside, at the
-     card they left — provided it belongs to the unit on screen — and only then
-     the first lesson not yet passed. */
-  function continueTarget() {
+     card they left — provided it belongs to the unit asked about — and only
+     then the first lesson not yet passed. `unitKey` defaults to the unit on
+     screen; the units-screen suggestion asks about each unit by name.
+
+     THE LESSON'S OWN UNIT IS CHECKED, not just the unit stamped on the saved
+     position. Before the dashboard fix a reader could be inside a TPFB lesson
+     while the active unit said FAPS, and savePos() stamped what activeUnit()
+     said — so a stored position can name FAPS and point at a TPFB lesson.
+     Trusting the stamp would have FAPS's Continue resume TPFB's card. */
+  function continueTarget(unitKey) {
+    var u = unitKey || activeUnit();
     var pos = readPos();
-    if (pos && pos.lessonId && pos.unit === activeUnit()) {
+    if (pos && pos.lessonId && pos.unit === u) {
       var l = lessonById(pos.lessonId);
-      if (l && !l.isSheet && !isDone(l.id)) {
+      if (l && !l.isSheet && !isDone(l.id) && unitOfLesson(l.id) === u) {
         /* Clamped against the deck HERE, so the hero label and startLesson()
            cannot disagree — a content release that shortens a lesson must not
            leave the hero promising "back to card 9 of 6". */
@@ -934,7 +964,7 @@
         return { lesson: l, cardIdx: ci };
       }
     }
-    var nx = nextLesson();
+    var nx = nextLessonIn(u);
     return nx ? { lesson: nx, cardIdx: 0 } : null;
   }
 
@@ -1066,6 +1096,49 @@
     }
     return _lessonIndex[id] || null;
   }
+  /* ── Which unit, and what next in it ──────────────────────────────────────
+     TWO QUESTIONS THAT USED TO SHARE ONE NAME. There were two `function
+     nextLesson` declarations in this closure: one took a unit key, the other
+     ignored its arguments and read the unit on screen. Function declarations
+     hoist and the later one wins, so the units-screen suggestion asked "next
+     lesson in FAPS?" and was answered "next lesson in whatever unit is active"
+     — a fresh reader pressed Start FAPS and was handed TPFB's introduction,
+     and Back then dropped them on the FAPS path. Both lessons are titled
+     "Where this unit fits", which is why it went unnoticed.
+
+     So the scoped lookup has its own name and REQUIRES its key, and the
+     active-unit one (nextActiveLesson) delegates to it rather than repeating
+     the walk. check-dashboard-shortcut.js asserts no function in this module
+     is declared twice at the top of the closure. */
+  function nextLessonIn(unitKey) {
+    if (!unitKey) return null;
+    var found = null;
+    allGroups().forEach(function (g) {
+      if (g.unit !== unitKey || found) return;
+      (g.lessons || []).forEach(function (l) {
+        if (!found && !isDone(l.id)) found = l;
+      });
+    });
+    return found;
+  }
+  /* The unit a lesson (or cheat sheet) id belongs to, or null. Ids are
+     globally unique, so this is a lookup rather than a judgement. */
+  var _lessonUnit = null;
+  function unitOfLesson(id) {
+    if (id == null) return null;
+    if (!_lessonUnit) {
+      var m = {};
+      allGroups().forEach(function (g) {
+        (g.lessons || []).forEach(function (l) { m[l.id] = g.unit; });
+        var sh = sheetOf(g);
+        if (sh) m[sh.id] = g.unit;
+      });
+      if (!Object.keys(m).length) return null;
+      _lessonUnit = m;
+    }
+    return _lessonUnit[id] || null;
+  }
+
   function rec(id) { return data.lessons[id] || null; }
   function isDone(id) { var r = rec(id); return !!(r && r.best >= 60); }
   function stars(id) {
@@ -1691,20 +1764,8 @@
   var NUDGE_WEAK_ATTEMPTS = 8;   // below this an accuracy figure is noise
   var NUDGE_WEAK_PCT = 70;       // the pass mark every Level 3 assessment uses
 
-  /* The next unread lesson in a unit, in path order, or null. */
-  function nextLesson(unitKey) {
-    var found = null;
-    allGroups().forEach(function (g) {
-      if (g.unit !== unitKey || found) return;
-      (g.lessons || []).forEach(function (l) {
-        if (!found && !isDone(l.id)) found = l;
-      });
-    });
-    return found;
-  }
-
   function nextStep() {
-    var keys = unitKeys().filter(function (k) { return practiceBank(k).length || nextLesson(k); });
+    var keys = unitKeys().filter(function (k) { return practiceBank(k).length || nextLessonIn(k); });
     if (!keys.length) return null;
 
     var by = keys.map(function (k) {
@@ -1718,7 +1779,11 @@
         rec: practiceRec(k),
         missed: missedQuestions(k).length,
         due: dueQuestions(k).length,
-        lesson: nextLesson(k),
+        /* The unit's OWN continue target — the lesson its path's Continue
+           button would open — so the suggestion and the path cannot name two
+           different lessons for the same unit. Scoped by key: see
+           nextLessonIn() for the shadowing defect this replaced. */
+        lesson: (continueTarget(k) || {}).lesson || null,
         done: p.done,
         lessons: p.lessons,
         complete: p.complete,
@@ -1793,8 +1858,8 @@
       .sort(function (a, b) { return b.weight - a.weight; })[0];
     if (never) {
       return { kind: 'mock', unit: never,
-        title: 'Sit your first ' + never.code + ' mock',
-        why: 'Every lesson read. A timed paper at the exam weighting is the only thing left that ' +
+        title: 'Sit your first ' + never.code + ' timed practice paper',
+        why: 'Every lesson read. A timed paper drawn to AAT\'s outcome weightings is the only thing left that ' +
              'tells you whether it stuck.' };
     }
 
@@ -1909,13 +1974,10 @@
 
   /* The next thing to do: the first lesson on the path that has not been
      finished. A study tool whose home screen cannot answer "where was I" makes
-     the reader answer it themselves, by scrolling. */
-  function nextLesson() {
-    var all = lessons();
-    for (var i = 0; i < all.length; i++) {
-      if (!isDone(all[i].id)) return all[i];
-    }
-    return null;
+     the reader answer it themselves, by scrolling. The unit ON SCREEN only —
+     for any other unit, ask nextLessonIn(key). */
+  function nextActiveLesson() {
+    return nextLessonIn(activeUnit());
   }
   function outcomeOf(l) {
     var found = null;
@@ -1955,7 +2017,7 @@
     /* ── The two things you came here to do ──────────────────────────────────
        Continue, and practise. Both above the fold, both one tap, so the long
        scroll below is for browsing rather than for finding your place. */
-    var next = nextLesson();
+    var next = nextActiveLesson();
     h += '<div class="a3-actions">';
     if (next) {
       /* The lesson the reader was INSIDE beats the first lesson not done:
@@ -2109,7 +2171,7 @@
     var ls = (g.lessons || []).slice();
     var sh = sheetOf(g);
     if (sh) ls.push(sh);
-    var nx = nextLesson();
+    var nx = nextActiveLesson();
     var h = '<ol class="a3-track">';
     ls.forEach(function (l) {
       var t = l.isSheet ? 'sheet' : nodeType(l);
@@ -2460,6 +2522,11 @@
     var C = Calc();
     if (!C || C.errored) return;
     var v = C.display;
+    if (S.screen === 'case') {
+      caseCalcUse(v);
+      S.calcOpen = false;
+      return rerender();
+    }
     if (S.screen === 'lesson' && S.phase === 'teach') {
       if (S.tryResult !== null) return;
       S.tryInput = v;
@@ -2811,8 +2878,16 @@
        and under exam conditions grading does not happen until the reader has
        already moved on. There is no branch here that could be forgotten. */
     if (isMock()) {
-      h += '<button class="a3-btn a3-btn-primary a3-wide" data-a3="mocknext">' +
-        (S.qIdx === n - 1 ? 'Finish the paper' : 'Next question') + '</button>';
+      /* Back, flag and forward. Forward on the last question is the way to the
+         submit summary, so the paper can never end without one. */
+      var fl = !!S.mockFlags[S.qIdx];
+      h += '<div class="a3-mocknav">' +
+        '<button class="a3-btn a3-btn-ghost" type="button" data-a3="mockprev"' + (S.qIdx <= 0 ? ' disabled' : '') + '>← Previous</button>' +
+        '<button class="a3-btn a3-btn-ghost a3-mockflag' + (fl ? ' is-on' : '') + '" type="button" data-a3="mockflag"' +
+          ' aria-pressed="' + fl + '">' + (fl ? '⚑ Flagged' : '⚐ Flag') + '</button>' +
+        '<button class="a3-btn a3-btn-primary" type="button" data-a3="mocknext">' +
+          (S.qIdx === n - 1 ? 'Review and submit' : 'Next →') + '</button>' +
+        '</div>';
     } else if (S.answered === null && confOffered(q) && !isCalib()) {
       h += confHtml();
     } else if (S.answered !== null) {
@@ -3273,7 +3348,10 @@
     var r = (S.mockResults || [])[i] || null;
     return {
       i: i, q: q,
-      reached: !!r,
+      /* "Reached" means OPENED now that a paper can be moved round freely:
+         every question has a record once the paper is marked, and one never
+         opened is told apart from one opened and left blank. */
+      reached: !!r && r.visited !== false,
       correct: !!(r && r.correct),
       blank: !r || !gaveAnswer(q, r.given),
       given: r ? r.given : null,
@@ -3336,7 +3414,8 @@
     h += '<ol class="a3-revlist">';
     shown.forEach(function (r) {
       var g = (r.q && r.q.lo) ? 'Outcome ' + r.q.lo : '';
-      var note = !r.reached ? 'not reached' : r.blank ? 'left blank' : '';
+      var note = !r.reached ? 'not opened' : r.blank ? 'left blank' : '';
+      if (r.rec && r.rec.flagged) note = (note ? note + ' · ' : '') + 'flagged';
       /* THE MARK, on anything worth more than one. Without it a six-row grid
          with one slip reads as a bare ✗ beside a missed multiple choice, and
          the reader cannot see that one of them cost a mark and the other cost
@@ -3394,8 +3473,10 @@
     if (row.blank) {
       h += '<div class="a3-revblank">' +
         (row.reached
-          ? 'You left this one blank, so it was marked wrong — as it would be in the assessment.'
-          : 'The clock ran out before you reached this one. It was marked wrong, as it would be in the assessment.') +
+          ? 'You left this one blank, so it was marked wrong.'
+          : S.mockOver
+            ? 'The clock ran out before you opened this one, so it was marked wrong.'
+            : 'You submitted without opening this one, so it was marked wrong.') +
         ' The right answer is shown below.</div>';
     }
     h += questionHtml(row.q, total);
@@ -3434,9 +3515,14 @@
        a score alone tells the reader nothing about where to go next. */
     var weak = '';
     if (isM) {
-      weak = (S.mockOver ? '<div class="a3-done-weak">The clock ran out. Questions not reached count as wrong, ' +
-                           'exactly as they would in the assessment.</div>' : '') +
-        mockReport();
+      weak = (S.mockOver ? '<div class="a3-done-weak">The clock ran out. The paper was marked as you left it, ' +
+                           'and anything unanswered counts as wrong.</div>' : '') +
+        mockReport() +
+        /* THE MARKS ARE THE APP'S. The 70% pass mark is AAT's; the items and
+           the marks on each are this app's own, so a percentage here is a
+           practice score, not a prediction of an AAT result. */
+        '<p class="a3-done-note">App practice marks: this paper\'s questions and the marks on each are set by this app, ' +
+        'not by AAT. The ' + passMark + '% pass mark is AAT\'s.</p>';
     } else if (isP) {
       var missedLos = {};
       (S.practiceMissed || []).forEach(function (q) { missedLos[q.lo] = (missedLos[q.lo] || 0) + 1; });
@@ -3459,6 +3545,11 @@
       var finished = lessonById(S.lessonId);
       if (finished) doneLesson = '<div class="a3-done-lesson">' + esc(finished.title) + '</div>';
     }
+    /* ONE NEXT ACTION after "The adjustments columns": the same adjustments
+       on a whole trial balance, carried through to the statements. It is the
+       primary button whatever the score, because the case marks and explains
+       each step; the path and Retry stay, quieter. */
+    var caseNextUp = !isP && caseApi() && S.lessonId === caseApi().fromLesson;
 
     return '<div class="a3-root' + fresh() + '"><div class="a3-done">' +
       '<div class="a3-done-ring" style="--p:' + pct + '"><span>' + pct + '%</span></div>' +
@@ -3489,14 +3580,18 @@
           ' a question in this unit<span> · over ' + pc.n + ' timed</span></div>';
       }()) +
       weak +
+      (caseNextUp ? '<p class="a3-done-next">Next: the same adjustments on a whole trial balance. Post them, extend the ' +
+        'trial balance and take the figures into the statements, marked step by step.</p>' : '') +
       '<div class="a3-done-actions">' +
+        (caseNextUp ? '<button class="a3-btn a3-btn-primary" type="button" data-a3="casestart" data-mode="full" data-from="lesson">' +
+          (caseInProgress() ? caseCtaLabel('full') : 'Practise it on a full case') + '</button>' : '') +
         /* THE FIRST THING OFFERED AFTER A PAPER, and ahead of more practice.
            A percentage and a table by outcome say where the marks went; only
            the questions themselves say why, and that is what a reader has just
            spent ninety minutes earning the right to see. */
         (isM && (S.practiceQs || []).length
           ? '<button class="a3-btn a3-btn-primary" data-a3="review">Review the paper</button>' : '') +
-        '<button class="a3-btn ' + (isM ? 'a3-btn-ghost' : 'a3-btn-primary') + '" data-a3="exit">' +
+        '<button class="a3-btn ' + (isM || caseNextUp ? 'a3-btn-ghost' : 'a3-btn-primary') + '" data-a3="exit">' +
           (isP ? 'More practice' : 'Back to the path') + '</button>' +
         (isM ? '' : '<button class="a3-btn a3-btn-ghost" data-a3="retry">Retry</button>') +
         (isP ? '<button class="a3-btn a3-btn-ghost" data-a3="topath">Back to the path</button>' : '') +
@@ -4184,16 +4279,37 @@
        know which one you want. */
     h += '<button class="a3-mockpanel" data-a3="startmock">' +
       '<span class="a3-mockpanel-tx">' +
-        '<span class="a3-mockpanel-k">Timed mock · ' + mockMinutes(activeUnit()) + ' min</span>' +
-        '<span class="a3-mockpanel-t">Sit a full paper</span>' +
-        '<span class="a3-mockpanel-m">' + TASKS_PER_MOCK + ' tasks and ' + MOCK_MARKS +
-          ' marks, drawn to the exam weighting. Nothing is revealed until the end.</span>' +
+        '<span class="a3-mockpanel-k">Timed practice paper · ' + durationText(mockMinutes(activeUnit())) + '</span>' +
+        '<span class="a3-mockpanel-t">Sit a timed practice paper</span>' +
+        '<span class="a3-mockpanel-m">' + mockPanelFacts(activeUnit()) + '</span>' +
       '</span>' +
       (mrec.mocks
         ? '<span class="a3-mockpanel-best"><b>' + mrec.mockBest + '%</b>' +
           '<span>best of ' + mrec.mocks + '</span></span>'
         : '<span class="a3-mockpanel-go" aria-hidden="true">→</span>') +
       '</button>';
+
+    /* The applied case, for the unit it belongs to. Two ways in: the whole
+       case, or its first two steps as a quick diagnostic that ends with what
+       to study next. */
+    var CA = caseApi();
+    if (CA && activeUnit() === CA.unit) {
+      h += '<section class="a3-casepanel" aria-labelledby="a3-casepanel-t">' +
+        '<div class="a3-casepanel-k">Applied case · practice</div>' +
+        '<h2 class="a3-casepanel-t" id="a3-casepanel-t">' + esc(CA.title) + '</h2>' +
+        '<p class="a3-casepanel-m">Work out and post the year-end adjustments, extend the trial balance and take the ' +
+          'figures into the statements: four steps, each marked when you finish it. The quick diagnostic is the ' +
+          'first two steps, and ends with what to study next.</p>' +
+        '<div class="a3-casepanel-a">' +
+          '<button class="a3-btn a3-btn-primary" type="button" data-a3="casestart" data-mode="full" data-from="practice">' +
+            esc(caseCtaLabel('full')) + '</button>' +
+          /* Not while the whole case is part-done: starting the diagnostic
+             would begin a new case over it. */
+          (caseInProgress() && S.case.mode === 'full' ? '' :
+          '<button class="a3-btn a3-btn-ghost" type="button" data-a3="casestart" data-mode="diag" data-from="practice">' +
+            esc(caseCtaLabel('diag')) + '</button>') +
+        '</div></section>';
+    }
 
     if (missed.length) {
       h += '<button class="a3-alert" data-a3="startpractice" data-lo="missed">' +
@@ -4361,8 +4477,8 @@
       '<button class="a3-ctx-back" data-a3="exit" aria-label="Leave">' +
         '<span aria-hidden="true">←</span></button>' +
       '<div class="a3-lessonbar-tx">' +
-        '<div class="a3-lessonbar-t">' + (isMock() ? 'Timed mock' : 'Practice') + '</div>' +
-        '<div class="a3-lessonbar-m">Question ' + (S.qIdx + 1) + ' of ' + qs.length +
+        '<div class="a3-lessonbar-t">' + (isMock() ? 'Timed practice paper' : 'Practice') + '</div>' +
+        '<div class="a3-lessonbar-m">' + (isMock() && S.mockSummary ? 'Before you submit' : 'Question ' + (S.qIdx + 1) + ' of ' + qs.length) +
           (isMock() ? '' : ' · ' + practiceLabel()) + '</div>' +
       '</div>' +
       (isMock()
@@ -4372,8 +4488,385 @@
       '</div>' +
       '<div class="a3-lessonbar-p"><span style="width:' + pct + '%"></span></div>';
     }
+    if (isMock()) {
+      h += mockMapHtml();
+      if (S.mockSummary) return h + '<article class="a3-sheet' + fresh() + '">' + mockSummaryHtml() + '</article></div>';
+    }
     h += '<article class="a3-sheet' + (isEndless() ? ' a3-sheet-endless' : '') + fresh() + '">' +
       questionHtml(qs[S.qIdx], qs.length) + '</article></div>';
+    return h;
+  }
+
+  /* ── The FAPS applied case ──────────────────────────────────────────────────
+     One original case in four steps — calculate, post, extend, report — drawn
+     from aat3-faps-case.js, which holds the figures, the key and the marking.
+     This half only draws it and keeps the reader's answers.
+
+     REUSED INPUTS, NOT NEW ONES. The boxes are the task boxes (`taskinput`,
+     `taskpick`) and the grids are question-grid.js's (`egcell`), so typing,
+     the blank-versus-zero rule and the calculator's "Use this value" behave as
+     they do everywhere else. The live stores are the task stores; each step's
+     answers are copied out of them into `S.case.ans` when the step is marked
+     or left, and back in when it is opened.
+
+     NOTHING IS RECORDED. The case is practice with its own app marks; it does
+     not touch the practice record, the mistakes backlog, XP or any lesson's
+     completion, and its suggestions lock nothing. */
+  function caseApi() { return root.AAT3_FAPS_CASE || null; }
+  function caseStepIds() {
+    var C = caseApi();
+    if (!C || !S.case) return [];
+    return S.case.mode === 'diag' ? C.diagSteps.slice() : C.steps.map(function (s) { return s.id; });
+  }
+  function caseStep() {
+    var C = caseApi();
+    var id = caseStepIds()[S.case ? S.case.step : -1];
+    if (!C || !id) return null;
+    for (var i = 0; i < C.steps.length; i++) if (C.steps[i].id === id) return C.steps[i];
+    return null;
+  }
+  function caseInProgress() { return !!(S.case && !S.case.finished); }
+  function caseLoadStep() {
+    var st = caseStep();
+    var a = (st && S.case.ans[st.id]) || {};
+    S.taskInputs = copyMap(a.inputs);
+    S.taskPicks = copyMap(a.picks);
+    S.egCells = copyMap(a.cells);
+    S.calcPart = null; S.calcCell = null; S.calcOpen = false;
+    S.taskNudge = false;
+  }
+  function caseSaveStep() {
+    var st = caseStep();
+    if (!st || (S.case.res[st.id])) return;
+    S.case.ans[st.id] = { inputs: copyMap(S.taskInputs), picks: copyMap(S.taskPicks), cells: copyMap(S.egCells) };
+  }
+  function startCase(mode, from) {
+    var C = caseApi();
+    if (!C) return false;
+    stopSpeaking();
+    var cur = S.case;
+    if (cur && !cur.finished && cur.mode === mode) {
+      /* Carry on where the reader left it. */
+    } else if (cur && cur.mode === 'diag' && mode === 'full') {
+      /* The diagnostic is the first two steps of the case, so asking for the
+         whole case after it, or part-way through it, carries on with the
+         steps already marked rather than starting again. */
+      cur.mode = 'full';
+      if (cur.finished) { cur.finished = false; cur.step = C.diagSteps.length; }
+    } else {
+      /* The source data starts open where there is room for it beside the
+         work, and shut on a phone, where it would push the step a screen
+         down. Either way it is one tap, and the choice is kept. */
+      S.case = { mode: mode, step: 0, ans: {}, res: {}, finished: false, srcOpen: !narrowScreen() };
+    }
+    S.case.from = from === 'lesson' ? 'lesson' : 'practice';
+    S.unit = C.unit;
+    S.screen = 'case';
+    caseLoadStep();
+    S.caseFocus = '#a3-case-step-h';
+    return true;
+  }
+  function markCaseStep() {
+    var C = caseApi();
+    var st = caseStep();
+    if (!C || !st || S.case.res[st.id]) return;
+    caseSaveStep();
+    var a = S.case.ans[st.id];
+    var res;
+    if (st.id === 'calc') res = C.markCalc(a);
+    else if (st.id === 'post') res = C.markPost(a.cells, S.case.ans.calc);
+    else if (st.id === 'extend') res = C.markExtend(a.cells);
+    else res = C.markReport(a.inputs, (S.case.ans.extend || {}).cells);
+    S.case.res[st.id] = res;
+    S.calcOpen = false;
+    S.caseFocus = '.a3-case-score';
+  }
+  function caseNext() {
+    if (!S.case) return;
+    var st = caseStep();
+    if (st && !S.case.res[st.id]) return;
+    S.case.step++;
+    if (S.case.step >= caseStepIds().length) {
+      S.case.finished = true;
+      S.caseFocus = '#a3-case-sum-h';
+      return;
+    }
+    caseLoadStep();
+    S.caseFocus = '#a3-case-step-h';
+  }
+  function caseLeave() {
+    if (S.case && !S.case.finished) caseSaveStep();
+    S.calcOpen = false;
+    if (S.case && S.case.from === 'lesson') { S.mode = 'lesson'; S.screen = 'path'; }
+    else { S.mode = 'practice'; S.screen = 'practice'; }
+  }
+  /* Is there a box for the calculator to fill? Only while a step is open and
+     not yet marked. */
+  function caseCalcOffered() {
+    var st = caseStep();
+    return !!(st && S.case && !S.case.res[st.id] && Calc());
+  }
+  function caseCalcUse(v) {
+    var C = caseApi(), st = caseStep();
+    if (!C || !st || S.case.res[st.id]) return;
+    if (st.id === 'post' || st.id === 'extend') {
+      var k = S.calcCell;
+      if (k == null) {
+        var g = st.id === 'post' ? C.postGrid() : C.extendGrid();
+        var G = root.AATGrid;
+        if (G) {
+          var cols = g.columns;
+          for (var ri = 0; ri < g.rows.length && k == null; ri++) {
+            for (var ci = 0; ci < cols.length && k == null; ci++) if (!G.isGiven(g.rows[ri], ci)) k = ri + ':' + ci;
+          }
+        }
+      }
+      if (k == null) return;
+      S.egCells[k] = v; S.calcCell = k;
+      return;
+    }
+    var parts = st.id === 'calc' ? C.calcParts : C.reportParts;
+    var pi = S.calcPart;
+    if (pi == null || !parts[pi] || parts[pi].type === 'choice') {
+      pi = null;
+      for (var i = 0; i < parts.length && pi == null; i++) if (parts[i].type !== 'choice') pi = i;
+    }
+    if (pi == null) return;
+    S.taskInputs[pi] = v; S.calcPart = pi;
+  }
+
+  /* The label for the button that opens the case, wherever it is offered. */
+  function caseCtaLabel(mode) {
+    if (mode === 'full' && S.case && S.case.mode === 'diag') {
+      return 'Continue the case: step ' + ((S.case.finished ? caseApi().diagSteps.length : S.case.step) + 1);
+    }
+    if (caseInProgress() && (S.case.mode === mode || (mode === 'full' && S.case.mode === 'diag'))) {
+      return 'Continue the case: step ' + (S.case.step + 1);
+    }
+    return mode === 'diag' ? 'Quick diagnostic' : 'Work the case';
+  }
+
+  function caseMoney(v) { var C = caseApi(); return C ? C.money(v) : String(v); }
+  /* In a table the £ is in the column heading, as it is on a trial balance,
+     which keeps three columns inside a phone's width. */
+  function caseFig(v) { return Number(v).toLocaleString('en-GB', { maximumFractionDigits: 2 }); }
+
+  function caseSourceHtml() {
+    var C = caseApi();
+    var drT = 0, crT = 0;
+    var rows = C.accounts.filter(function (a) { return a.dr != null || a.cr != null; }).map(function (a) {
+      drT += a.dr || 0; crT += a.cr || 0;
+      return '<tr><th scope="row">' + esc(a.label) + '</th>' +
+        '<td class="a3-num">' + (a.dr != null ? esc(caseFig(a.dr)) : '') + '</td>' +
+        '<td class="a3-num">' + (a.cr != null ? esc(caseFig(a.cr)) : '') + '</td></tr>';
+    }).join('');
+    var open = S.case.srcOpen;
+    return '<details class="a3-case-src"' + (open ? ' open' : '') + '>' +
+      '<summary class="a3-case-src-s" data-a3="casesrc">Trial balance and year-end notes</summary>' +
+      '<div class="a3-case-src-b">' +
+        '<p class="a3-p">' + esc(C.intro) + '</p>' +
+        '<div class="a3-tablewrap"><table class="a3-table a3-case-tb">' +
+          '<caption class="a3-case-cap">Trial balance at ' + esc(C.yearEnd) + '</caption>' +
+          '<thead><tr><th scope="col">Account</th><th scope="col" class="a3-num">Dr £</th><th scope="col" class="a3-num">Cr £</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody>' +
+          '<tfoot><tr><th scope="row">Total</th><td class="a3-num">' + esc(caseFig(drT)) + '</td>' +
+            '<td class="a3-num">' + esc(caseFig(crT)) + '</td></tr></tfoot>' +
+        '</table></div>' +
+        '<h3 class="a3-case-h3">Year-end notes</h3>' +
+        '<ol class="a3-case-notes">' + C.notes.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ol>' +
+      '</div></details>';
+  }
+
+  function caseTrackHtml() {
+    var C = caseApi();
+    var ids = caseStepIds();
+    return '<ol class="a3-case-track" aria-label="Steps">' + ids.map(function (id, i) {
+      var st = C.steps.filter(function (s) { return s.id === id; })[0];
+      var done = !!S.case.res[id];
+      var cur = i === S.case.step;
+      return '<li class="a3-case-track-i' + (done ? ' is-done' : '') + (cur ? ' is-current' : '') + '"' +
+        (cur ? ' aria-current="step"' : '') + '>' +
+        '<span class="a3-case-track-n" aria-hidden="true">' + (done ? '✓' : st.n) + '</span>' +
+        '<span class="a3-case-track-t">' + esc(st.short) + (done ? '<span class="a3-vh">, marked</span>' : '') + '</span></li>';
+    }).join('') + '</ol>';
+  }
+
+  function caseScoreHtml(st, res) {
+    return '<div class="a3-case-score" role="status" tabindex="-1">Step ' + st.n + ': ' + res.marks + ' of ' + res.max +
+      ' app practice marks' + (res.ft ? ' (' + res.ft + ' follow-through)' : '') + '</div>';
+  }
+
+  function caseMiscHtml(res) {
+    var C = caseApi();
+    return Object.keys(res.misc || {}).map(function (m) {
+      var M = C.misconceptions[m];
+      var l = lessonById(M.lesson);
+      return '<div class="a3-case-misc">' +
+        '<h3 class="a3-case-misc-t">' + esc(M.title) + '</h3>' +
+        '<p class="a3-case-misc-w">Where it showed: ' + esc(res.misc[m].join('; ')) + '</p>' +
+        '<p class="a3-case-misc-p">' + esc(M.text) + '</p>' +
+        (l ? '<p class="a3-case-misc-l">Lesson to revisit: ' + esc(l.title) + '</p>' : '') +
+      '</div>';
+    }).join('');
+  }
+
+  /* Typed boxes and choices, in the task's own markup. */
+  function casePartsHtml(parts, res) {
+    return '<div class="a3-parts">' + parts.map(function (p, pi) {
+      var it = res ? res.items[pi] : null;
+      var cls = it ? (it.ft ? ' is-ft' : it.mark ? ' is-right' : ' is-wrong') : '';
+      var lid = 'a3-case-p' + pi;
+      var h = '<div class="a3-part' + cls + '"><div class="a3-part-l" id="' + lid + '">' + md(p.label) + '</div>';
+      if (p.type === 'choice') {
+        h += '<div class="a3-part-opts" role="group" aria-labelledby="' + lid + '">' + p.options.map(function (o, oi) {
+          var on = S.taskPicks[pi] === oi;
+          var c = on ? ' on' : '';
+          if (it && oi === caseApi().key.calc[p.id]) c = ' is-right';
+          else if (it && on) c = ' is-wrong';
+          return '<button class="a3-pill' + c + '" type="button" data-a3="taskpick" data-p="' + pi + '" data-o="' + oi + '"' +
+            ' aria-pressed="' + (on ? 'true' : 'false') + '"' + (it ? ' disabled' : '') + '>' + esc(o) + '</button>';
+        }).join('') + '</div>';
+      } else {
+        h += '<div class="a3-part-in"><input class="a3-input" inputmode="decimal" data-a3="taskinput" data-p="' + pi + '"' +
+          ' value="' + esc(S.taskInputs[pi] == null ? '' : S.taskInputs[pi]) + '" placeholder="£"' +
+          ' aria-labelledby="' + lid + '"' + (it ? ' disabled' : '') + '></div>';
+      }
+      if (it) {
+        h += '<div class="a3-part-v">' + (it.ft ? 'Follow-through mark'
+          : it.mark ? 'Correct'
+          : 'Answer: ' + esc(p.type === 'choice' ? it.expected : caseMoney(it.expected))) + '</div>';
+        if (it.note) h += '<p class="a3-part-exp">' + esc(it.note) + '</p>';
+      }
+      return h + '</div>';
+    }).join('') + '</div>';
+  }
+
+  /* A grid step's marks, one line each, under the marked grid. */
+  function caseItemsHtml(res) {
+    return '<ul class="a3-case-items">' + res.items.map(function (it) {
+      var cls = it.ft ? ' is-ft' : it.mark ? ' is-right' : ' is-wrong';
+      var word = it.ft ? 'Follow-through mark' : it.mark ? 'Correct' : 'No mark';
+      return '<li class="a3-case-item' + cls + '">' +
+        '<span class="a3-case-item-l">' + esc(it.label) + '</span>' +
+        '<span class="a3-case-item-v">' + word + '</span>' +
+        (it.note ? '<span class="a3-case-item-n">' + esc(it.note) + '</span>' : '') + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  /* Step 4 works from the reader's own step 3, so it is printed for them:
+     the lines that reach a statement, with the reader's figures where they
+     extended them. */
+  function caseOwnEtbHtml() {
+    var C = caseApi();
+    var g = C.extendGrid();
+    var cells = (S.case.ans.extend || {}).cells || {};
+    var body = g.rows.map(function (r, ri) {
+      return '<tr><th scope="row">' + esc(r.label) + '</th>' + [4, 5, 6, 7].map(function (ci) {
+        var v = r.given.indexOf(ci) !== -1 ? r.cells[ci] : C.amount(cells[ri + ':' + ci]);
+        return '<td class="a3-num">' + (v == null ? '' : esc(isNaN(v) ? String(cells[ri + ':' + ci]) : caseFig(v))) + '</td>';
+      }).join('') + '</tr>';
+    }).join('');
+    return '<div class="a3-tablewrap"><table class="a3-table a3-case-own">' +
+      '<caption class="a3-case-cap">Your extended trial balance (step 3)</caption>' +
+      '<thead><tr><th scope="col">Account</th>' + g.columns.slice(4).map(function (c) {
+        return '<th scope="col" class="a3-num">' + esc(c) + '</th>'; }).join('') + '</tr></thead>' +
+      '<tbody>' + body + '</tbody></table></div>';
+  }
+
+  function caseStepHtml() {
+    var C = caseApi();
+    var st = caseStep();
+    var res = S.case.res[st.id] || null;
+    var total = caseStepIds().length;
+    var h = '<section class="a3-case-step" aria-labelledby="a3-case-step-h">' +
+      '<h2 class="a3-case-step-h" id="a3-case-step-h" tabindex="-1">Step ' + st.n + ' of ' + total + ': ' + esc(st.title) + '</h2>' +
+      '<p class="a3-p">' + esc(st.intro) + '</p>';
+    if (st.id === 'calc') h += casePartsHtml(C.calcParts, res);
+    else if (st.id === 'report') h += caseOwnEtbHtml() + casePartsHtml(C.reportParts, res);
+    else {
+      var grid = { entrygrid: st.id === 'post' ? C.postGrid() : C.extendGrid() };
+      h += root.AATGrid ? root.AATGrid.entryHtml(grid, {
+        prefix: 'a3', attr: 'data-a3', cells: S.egCells, showAnswers: !!res,
+      }) : '';
+    }
+    if (res) {
+      h += caseScoreHtml(st, res);
+      if (st.id === 'post' || st.id === 'extend') h += caseItemsHtml(res);
+      h += caseMiscHtml(res);
+      var last = S.case.step >= total - 1;
+      var nxt = last ? null : C.steps.filter(function (s) { return s.id === caseStepIds()[S.case.step + 1]; })[0];
+      h += '<button class="a3-btn a3-btn-primary a3-wide" type="button" data-a3="casenext">' +
+        (nxt ? 'Next: step ' + nxt.n + ', ' + esc(nxt.title.charAt(0).toLowerCase() + nxt.title.slice(1)) : 'See what to study next') + '</button>';
+    } else {
+      h += '<button class="a3-btn a3-btn-primary a3-wide" type="button" data-a3="casesubmit">Mark step ' + st.n + '</button>';
+    }
+    return h + '</section>';
+  }
+
+  function caseSummaryHtml() {
+    var C = caseApi();
+    var ids = caseStepIds();
+    var diag = S.case.mode === 'diag';
+    var got = 0, max = 0, ft = 0;
+    var rows = ids.map(function (id) {
+      var st = C.steps.filter(function (s) { return s.id === id; })[0];
+      var r = S.case.res[id];
+      got += r.marks; max += r.max; ft += r.ft;
+      return '<tr><th scope="row">Step ' + st.n + ': ' + esc(st.title) + '</th>' +
+        '<td class="a3-num">' + r.marks + ' of ' + r.max + (r.ft ? ' (' + r.ft + ' follow-through)' : '') + '</td></tr>';
+    }).join('');
+    var recs = C.recommend(ids.map(function (id) { return S.case.res[id]; }), S.case.mode);
+    var recHtml = recs.length
+      ? '<ol class="a3-case-recs">' + recs.map(function (r) {
+          var l = lessonById(r.lesson);
+          if (!l) return '';
+          return '<li class="a3-case-rec"><span class="a3-case-rec-t">' + esc(l.title) + '</span>' +
+            '<span class="a3-case-rec-w">Because of: ' + esc(r.why) + '</span>' +
+            '<button class="a3-btn a3-btn-ghost" type="button" data-a3="caselesson" data-id="' + esc(r.lesson) + '">' +
+              'Open the lesson</button></li>';
+        }).join('') + '</ol>'
+      : '<p class="a3-p">Nothing in this case points you back to a lesson.</p>';
+    var back = S.case.from === 'lesson' ? 'Back to the path' : 'Back to practice';
+    return '<section class="a3-case-sum" aria-labelledby="a3-case-sum-h">' +
+      '<h2 class="a3-case-step-h" id="a3-case-sum-h" tabindex="-1">' +
+        (diag ? 'Quick diagnostic: what to study next' : 'Case finished: what to study next') + '</h2>' +
+      '<div class="a3-tablewrap"><table class="a3-table a3-case-marks">' +
+        '<caption class="a3-case-cap">Marks by step</caption>' +
+        '<tbody>' + rows + '</tbody>' +
+        '<tfoot><tr><th scope="row">Total</th><td class="a3-num">' + got + ' of ' + max + (ft ? ' (' + ft + ' follow-through)' : '') + '</td></tr></tfoot>' +
+      '</table></div>' +
+      '<p class="a3-done-note">These are this app\'s practice marks for one practice case, not AAT marks, and they do not predict an assessment result.' +
+        (ft ? ' A follow-through mark is an app practice mark for carrying your own earlier figure forward correctly; it is not official marking.' : '') + '</p>' +
+      '<h3 class="a3-case-h3">Suggested next</h3>' + recHtml +
+      '<p class="a3-case-free">Suggestions only. Nothing is locked, and no lesson has been marked complete.</p>' +
+      '<div class="a3-done-actions">' +
+        (diag ? '<button class="a3-btn a3-btn-primary" type="button" data-a3="casecontinue">Carry on with steps 3 and 4</button>' : '') +
+        '<button class="a3-btn ' + (diag ? 'a3-btn-ghost' : 'a3-btn-primary') + '" type="button" data-a3="caseexit">' + back + '</button>' +
+        (diag ? '' : '<button class="a3-btn a3-btn-ghost" type="button" data-a3="caserestart">Work the case again</button>') +
+      '</div></section>';
+  }
+
+  function renderCase() {
+    var C = caseApi();
+    if (!C || !S.case) { S.screen = 'path'; return renderPath(); }
+    var diag = S.case.mode === 'diag';
+    var ids = caseStepIds();
+    var pct = Math.round((Object.keys(S.case.res).filter(function (id) { return ids.indexOf(id) !== -1; }).length / ids.length) * 100);
+    var h = '<div class="a3-root a3-reading' + fresh() + '">' +
+      '<div class="a3-lessonbar">' +
+        '<button class="a3-ctx-back" type="button" data-a3="caseexit" aria-label="Leave the case">' +
+          '<span aria-hidden="true">←</span></button>' +
+        '<div class="a3-lessonbar-tx">' +
+          '<div class="a3-lessonbar-t">' + (diag ? 'Quick diagnostic' : 'Applied case') + '</div>' +
+          '<div class="a3-lessonbar-m">' + esc(C.business) + ' · practice case</div>' +
+        '</div>' +
+        '<div class="a3-lessonbar-n">' + pct + '%</div>' +
+      '</div>' +
+      '<div class="a3-lessonbar-p"><span style="width:' + pct + '%"></span></div>' +
+      '<article class="a3-sheet a3-case' + fresh() + '">' +
+        caseTrackHtml() + caseSourceHtml() +
+        (S.case.step >= ids.length ? caseSummaryHtml() : caseStepHtml()) +
+      '</article></div>';
     return h;
   }
 
@@ -4402,6 +4895,7 @@
      Rendering it out here, beside the exit guard, is the fix that cannot come
      back: nothing between it and the page root is ever transformed. */
   function calcSurface() {
+    if (S.screen === 'case') return caseCalcOffered() ? calcHtml(true) : '';
     if (S.screen === 'quiz' || (S.screen === 'lesson' && S.phase === 'check')) {
       var q = currentQuestions()[S.qIdx];
       return calcOffered(q) ? calcHtml(calcPastes(q)) : '';
@@ -4425,6 +4919,7 @@
     if (S.screen === 'practice') return renderPractice();
     if (S.screen === 'quiz') return renderQuiz();
     if (S.screen === 'done') return renderDone();
+    if (S.screen === 'case') return renderCase();
     if (S.screen === 'review') return S.reviewIdx === null ? renderReview() : renderReviewQ();
     if (S.screen === 'units') return unitKeys().length > 1 ? renderUnits() : renderPath();
     return renderPath();
@@ -4441,10 +4936,11 @@
     return '<div class="a3-guard" role="presentation">' +
       '<div class="a3-guard-box" role="alertdialog" aria-modal="true" ' +
         'aria-labelledby="a3-guard-t" aria-describedby="a3-guard-d">' +
-        '<h2 class="a3-guard-h" id="a3-guard-t">Leave the mock?</h2>' +
-        '<p class="a3-guard-p" id="a3-guard-d">Your progress on this paper will be lost. ' +
-          'A mock cannot be resumed, so it will not be marked and there will be no result and no review.</p>' +
-        '<p class="a3-guard-note">Questions you have already answered stay in your practice record.</p>' +
+        '<h2 class="a3-guard-h" id="a3-guard-t">Leave the timed paper?</h2>' +
+        '<p class="a3-guard-p" id="a3-guard-d">Your answers on this paper will be lost. ' +
+          'A timed paper cannot be resumed, so it will not be marked and there will be no result and no review.</p>' +
+        '<p class="a3-guard-note">Nothing on this paper has been marked or added to your practice record yet — ' +
+          'that only happens when you submit it.</p>' +
         '<div class="a3-guard-actions">' +
           '<button class="a3-btn a3-btn-primary" data-a3="exitcancel" type="button">Stay in the paper</button>' +
           '<button class="a3-btn a3-btn-quiet" data-a3="exitconfirm" type="button">Leave and lose it</button>' +
@@ -4461,7 +4957,8 @@
      picking an option or submitting an answer all re-render, and none of them
      should yank the page to the top while the reader is mid-card. */
   function posKey() {
-    return [S.screen, S.unit, S.lessonId, S.phase, S.cardIdx, S.qIdx, S.reviewIdx].join('|');
+    return [S.screen, S.unit, S.lessonId, S.phase, S.cardIdx, S.qIdx, S.reviewIdx, S.mockSummary ? 's' : '',
+      S.screen === 'case' && S.case ? S.case.mode + S.case.step : ''].join('|');
   }
   var _lastPos = null;
 
@@ -4532,6 +5029,15 @@
        taps back and then hits Enter out of habit should stay in the paper.
        This also puts focus inside the dialog, which is what a screen reader
        needs to announce it. */
+    /* THE CASE MOVES FOCUS TO WHAT JUST CHANGED. Marking a step replaces the
+       button that was pressed with the marks, and moving on replaces the whole
+       step, so without this a keyboard or screen-reader user is left on the
+       document body. Consumed, like scrollToNext, so it acts once. */
+    if (S.caseFocus && S.screen === 'case' && el.querySelector) {
+      var cf = el.querySelector(S.caseFocus);
+      S.caseFocus = null;
+      if (cf && cf.focus) { try { cf.focus(); } catch (e) {} }
+    }
     if (S.confirmExit && el.querySelector) {
       var stay = el.querySelector('[data-a3="exitcancel"]');
       if (stay && stay.focus) { try { stay.focus(); } catch (e) {} }
@@ -4592,6 +5098,7 @@
     quiz:     'exit',
     done:     'topath',
     gloss:    'topath',
+    case:     'caseexit',
     /* A flashcard run backs out to the glossary it was started from, not to
        the path: leaving a run is not leaving the vocabulary. */
     flash:    'gloss',
@@ -4854,8 +5361,11 @@
      LENGTH. The assessment's own duration, and enough questions that a reader
      has to pace themselves; a mock that can be finished in twenty minutes
      rehearses nothing about the ninety. */
-  /* THE PAPER'S SHAPE, taken from the assessment rather than from a round
-     number. TPFB is 8 tasks and 80 marks in 90 minutes.
+  /* THE PAPER'S SHAPE — this app's, not AAT's. The specification gives each
+     unit's duration and outcome weightings and no task or mark count (see
+     mockPanelFacts). 8 tasks and 80 marks came from a published TPFB practice
+     paper and are applied to every unit as app metadata; the reader is told
+     so on the practice screen.
 
      WHY BOTH NUMBERS, AND NOT JUST A QUESTION COUNT. A count cannot describe
      this paper. When the bank held six tasks, "24 questions, tasks first" gave
@@ -4877,6 +5387,30 @@
     var u = unitMeta(unitKey);
     return (u && u.assessment && u.assessment.durationMinutes) || 90;
   }
+  /* "2 hr 30 min", not "150 min": the specification says "2 hours 30
+     minutes", and a reader matching the two should not need arithmetic. */
+  function durationText(mins) {
+    var h = Math.floor(mins / 60), m = mins % 60;
+    return (h ? h + ' hr' : '') + (h && m ? ' ' : '') + (m ? m + ' min' : '');
+  }
+
+  /* WHAT THE PRACTICE PAPER IS, SAID WITHOUT BORROWING AAT'S AUTHORITY.
+     Verified against the published Level 3 Diploma specification (v5.13,
+     September 2026, each unit's test specification table): the assessment
+     time, the outcome weightings and the 70% pass mark. Not stated there for
+     ANY unit: how many tasks the assessment has, or how many marks. So the
+     duration is given as AAT's, and the 8 tasks / 80 marks this module sets
+     are given as what they are — this app's own choice, first modelled on a
+     published TPFB practice paper and applied to every unit. The syllabus
+     records the same thing in `assessment.taskCountSource`. */
+  function mockPanelFacts(unitKey) {
+    var u = unitMeta(unitKey) || {};
+    var a = u.assessment || {};
+    return (a.durationMinutes ? durationText(a.durationMinutes) + ' is AAT\'s time for the ' + (u.code || '') + ' assessment. ' : '') +
+      'This app sets the paper: ' + TASKS_PER_MOCK + ' multi-part tasks topped up with shorter questions to about ' +
+      MOCK_MARKS + ' marks, drawn to AAT\'s outcome weightings. That shape is app practice, not a published AAT format. ' +
+      'Nothing is marked until you submit.';
+  }
 
   function startMock() {
     S.practiceUnit = activeUnit();
@@ -4887,12 +5421,232 @@
     S.mockMarks = 0;
     S.mockMax = 0;
     S.mockOver = false;
+    S.mockDrafts = []; S.mockFlags = {}; S.mockVisited = { 0: true };
+    /* Collapsed on a phone: thirty 44px buttons are five rows, and every
+       question opens at the top of the page, so an open map would push each
+       question half a screen down. The counts and "Review and submit" stay
+       visible either way; one tap opens the grid and it stays open. */
+    S.mockSpent = []; S.mockSpentBad = {}; S.mockSummary = false; S.mockMapOpen = !narrowScreen();
+    S.mockMarked = false;
     S.mockEndsAt = Date.now() + mockMinutes(S.practiceUnit) * 60000;
     S.mode = 'mock';
     S.screen = 'quiz';
     S.qIdx = 0; S.score = 0;
     resetQState();
     startMockClock();
+  }
+
+  function narrowScreen() {
+    try { return !!(root.matchMedia && root.matchMedia('(max-width: 600px)').matches); } catch (e) { return false; }
+  }
+
+  /* ── Moving round a timed paper ────────────────────────────────────────────
+     Leaving a question SAVES it and grades nothing. The draft is the same
+     snapshot the review replays (snapshotAnswer), including the shuffled
+     option order, so a question returned to looks exactly as it was left —
+     the same option in the same place, the same blank cell still blank and the
+     same typed zero still zero. */
+  function mockSaveCurrent() {
+    if (!isMock() || S.screen !== 'quiz' || S.mockMarked) return;
+    var i = S.qIdx;
+    S.mockDrafts[i] = snapshotAnswer();
+    if (S.qHidden) S.mockSpentBad[i] = true;
+    /* Time on the submit summary is not time on the question behind it. */
+    else if (S.qShownAt && !S.mockSummary) S.mockSpent[i] = (S.mockSpent[i] || 0) + Math.max(0, Date.now() - S.qShownAt);
+    S.qShownAt = Date.now(); S.qHidden = false;
+  }
+  function mockGo(i) {
+    var qs = currentQuestions();
+    if (!isMock() || S.mockMarked || !(i >= 0 && i < qs.length)) return;
+    mockSaveCurrent();
+    S.qIdx = i;
+    /* restoreAnswer() clears first, so a question never opened arrives blank
+       rather than wearing the previous one's answers. */
+    restoreAnswer(S.mockDrafts[i]);
+    S.mockVisited[i] = true;
+    S.mockSummary = false;
+  }
+
+  /* WHAT THE MAP SAYS ABOUT ONE QUESTION, from its draft alone — never from a
+     grade, because there is none until the paper is submitted.
+
+     'answered' — every part has something in it
+     'partial'  — some parts do and some do not (multi-part types only)
+     'blank'    — nothing at all
+
+     A typed 0 is an answer and an empty box is not: `num` and AATGrid.amount
+     both return null for an empty string and 0 for "0", which is the same
+     distinction the marker draws. An entry grid is answered once any cell
+     holds a figure, because a cell left empty is often the right answer
+     there and the map cannot know which. */
+  function mockState(q, a) {
+    if (!q || !a) return 'blank';
+    var t = q.type || 'mcq';
+    if (!gaveAnswer(q, a)) return 'blank';
+    var full = true;
+    if (t === 'truefalse') full = Object.keys(a.tf || {}).length >= (q.statements || []).length;
+    else if (t === 'gapfill') full = Object.keys(a.gaps || {}).length >= (q.gaps || []).length;
+    else if (t === 'picklist') full = Object.keys(a.pl || {}).length >= (((q.picklist || {}).rows) || []).length;
+    else if (t === 'task') {
+      var G = root.AATGrid;
+      full = (q.parts || []).every(function (p, pi) {
+        if (p.type === 'choice') return a.taskPick && a.taskPick[pi] !== undefined;
+        if (p.type === 'grid') {
+          var cells = gridCells(p);
+          return !!G && cells.length > 0 && cells.every(function (k) { return G.amount((a.eg || {})[k]) !== null; });
+        }
+        return num((a.taskIn || {})[pi]) !== null;
+      });
+    }
+    return full ? 'answered' : 'partial';
+  }
+  /* The current question is read live from S, every other from its draft, so
+     the map can never lag behind what is on screen once it is repainted. */
+  function mockStates() {
+    return currentQuestions().map(function (q, i) {
+      return mockState(q, i === S.qIdx && !S.mockMarked ? snapshotAnswer() : S.mockDrafts[i]);
+    });
+  }
+  var MOCK_STATE_WORD = { answered: 'answered', partial: 'partly answered', blank: 'not answered' };
+  var MOCK_STATE_GLYPH = { answered: '●', partial: '◐', blank: '○' };
+  function mockCellLabel(i, st) {
+    return 'Question ' + (i + 1) + ', ' + MOCK_STATE_WORD[st] + (S.mockFlags[i] ? ', flagged' : '') +
+      (i === S.qIdx && !S.mockSummary ? ', on screen' : '');
+  }
+  function mockCounts(states) {
+    var c = { answered: 0, partial: 0, blank: 0, flagged: 0 };
+    states.forEach(function (st, i) { c[st]++; if (S.mockFlags[i]) c.flagged++; });
+    return c;
+  }
+  function mockCountsText(c, n) {
+    return c.answered + ' of ' + n + ' answered' +
+      (c.partial ? ' · ' + c.partial + ' partly' : '') +
+      ' · ' + c.blank + ' not answered' +
+      ' · ' + c.flagged + ' flagged';
+  }
+
+  /* THE QUESTION MAP. A row of numbered buttons, one per question, each saying
+     its state THREE ways — a glyph, a class and the accessible name — so it
+     survives greyscale, a screen reader and a reader who never learns the
+     colours. Jumping is a button press, not a drag; every button is a real
+     <button> and so takes Tab, Enter and Space with nothing added. */
+  function mockMapHtml() {
+    var qs = currentQuestions();
+    var states = mockStates();
+    var c = mockCounts(states);
+    var h = '<nav class="a3-qmap" aria-label="Question map">' +
+      '<div class="a3-qmap-head">' +
+        '<button class="a3-qmap-toggle" type="button" data-a3="mockmap" aria-expanded="' + (!!S.mockMapOpen) + '"' +
+          ' aria-controls="a3-qmap-grid">' +
+          '<span class="a3-qmap-toggle-t">Question map</span>' +
+          '<span class="a3-qmap-count">' + mockCountsText(c, qs.length) + '</span>' +
+        '</button>' +
+        '<button class="a3-btn a3-btn-ghost a3-qmap-submit" type="button" data-a3="mocksubmit">Review and submit</button>' +
+      '</div>';
+    if (S.mockMapOpen) {
+      h += '<ol class="a3-qmap-grid" id="a3-qmap-grid">';
+      states.forEach(function (st, i) {
+        var cur = i === S.qIdx && !S.mockSummary;
+        h += '<li><button class="a3-qmap-b is-' + st + (S.mockFlags[i] ? ' is-flagged' : '') + (cur ? ' is-current' : '') + '"' +
+          ' type="button" data-a3="mockgo" data-i="' + i + '"' +
+          (cur ? ' aria-current="step"' : '') +
+          ' aria-label="' + esc(mockCellLabel(i, st)) + '">' +
+          '<span class="a3-qmap-n">' + (i + 1) + '</span>' +
+          '<span class="a3-qmap-g" aria-hidden="true">' + MOCK_STATE_GLYPH[st] + (S.mockFlags[i] ? '⚑' : '') + '</span>' +
+          '</button></li>';
+      });
+      h += '</ol>' +
+        '<p class="a3-qmap-key" aria-hidden="true">● answered · ◐ partly · ○ not answered · ⚑ flagged</p>';
+    }
+    return h + '</nav>';
+  }
+
+  /* The map patched in place while the reader types, for the reason the clock
+     is: a repaint per keystroke would take the caret out of the box. Only the
+     current question's button and the counts can have changed. */
+  function paintMockMap() {
+    if (!isMock() || S.mockMarked || !_host || !_host.querySelector) return;
+    var states = mockStates();
+    var st = states[S.qIdx];
+    var b = _host.querySelector('.a3-qmap-b[data-i="' + S.qIdx + '"]');
+    if (b) {
+      b.className = 'a3-qmap-b is-' + st + (S.mockFlags[S.qIdx] ? ' is-flagged' : '') + ' is-current';
+      b.setAttribute('aria-label', mockCellLabel(S.qIdx, st));
+      var g = b.querySelector && b.querySelector('.a3-qmap-g');
+      if (g) g.textContent = MOCK_STATE_GLYPH[st] + (S.mockFlags[S.qIdx] ? '⚑' : '');
+    }
+    var cnt = _host.querySelector('.a3-qmap-count');
+    if (cnt) cnt.textContent = mockCountsText(mockCounts(states), states.length);
+  }
+
+  /* THE SUMMARY BEFORE SUBMITTING. Shown in place of the question, not over
+     it, so the clock keeps running visibly above it and nothing behind it can
+     be typed into by accident. Every question that is not fully answered, and
+     every flagged one, is a button straight back to it. */
+  function mockSummaryHtml() {
+    var qs = currentQuestions();
+    var states = mockStates();
+    var c = mockCounts(states);
+    var notFull = [], flagged = [];
+    states.forEach(function (st, i) {
+      if (st !== 'answered') notFull.push(i);
+      if (S.mockFlags[i]) flagged.push(i);
+    });
+    var jump = function (i) {
+      return '<li><button class="a3-msum-q" type="button" data-a3="mockgo" data-i="' + i + '"' +
+        ' aria-label="' + esc(mockCellLabel(i, states[i])) + ' — go to it">' +
+        (i + 1) + '<span aria-hidden="true"> ' + MOCK_STATE_GLYPH[states[i]] + (S.mockFlags[i] ? '⚑' : '') + '</span></button></li>';
+    };
+    var h = '<section class="a3-msum" aria-labelledby="a3-msum-t">' +
+      '<h2 class="a3-msum-h" id="a3-msum-t">Submit this paper?</h2>' +
+      '<p class="a3-msum-p">' + mockCountsText(c, qs.length) + '.</p>';
+    if (notFull.length) {
+      h += '<p class="a3-msum-warn" role="note">' +
+        (c.blank ? c.blank + (c.blank === 1 ? ' question has' : ' questions have') + ' no answer' : '') +
+        (c.blank && c.partial ? ' and ' : '') +
+        (c.partial ? c.partial + (c.partial === 1 ? ' is' : ' are') + ' only partly answered' : '') +
+        '. Anything left blank is marked wrong when the paper is marked.</p>' +
+        '<h3 class="a3-msum-sh">Not fully answered</h3><ol class="a3-msum-list">' + notFull.map(jump).join('') + '</ol>';
+    } else {
+      h += '<p class="a3-msum-p">Every question has an answer.</p>';
+    }
+    if (flagged.length) {
+      h += '<h3 class="a3-msum-sh">Flagged for review</h3><ol class="a3-msum-list">' + flagged.map(jump).join('') + '</ol>';
+    }
+    h += '<p class="a3-msum-note">Submitting marks the whole paper once, in question order. ' +
+      'Until then nothing is marked or saved to your practice record, and every answer can still be changed.</p>' +
+      '<div class="a3-msum-actions">' +
+        '<button class="a3-btn a3-btn-ghost" type="button" data-a3="mockback">Back to the paper</button>' +
+        '<button class="a3-btn a3-btn-primary" type="button" data-a3="mockconfirm">Submit and mark</button>' +
+      '</div></section>';
+    return h;
+  }
+
+  /* THE ONE MARKING PASS. Every question, in the order the paper was drawn,
+     graded once from its last saved draft by the same marker practice uses.
+     An answer changed five times is counted once, as it was finally left; a
+     question never opened is marked from an empty answer, which is wrong. */
+  function markPaper() {
+    if (S.mockMarked) return;
+    var qs = currentQuestions();
+    var unit = S.practiceUnit || activeUnit();
+    S.mockResults = []; S.mockMarks = 0; S.mockMax = 0; S.score = 0; S.practiceMissed = [];
+    qs.forEach(function (q, i) {
+      restoreAnswer(S.mockDrafts[i] || null);
+      var given = snapshotAnswer();
+      var ok = gradeAnswer(q);
+      var mk = awardMarks(q);
+      S.mockMarks += mk.awarded; S.mockMax += mk.max;
+      if (ok) S.score++; else S.practiceMissed.push(q);
+      S.mockResults.push({ id: q.id, lo: q.lo, correct: ok, given: given, awarded: mk.awarded, max: mk.max,
+        visited: !!S.mockVisited[i], flagged: !!S.mockFlags[i] });
+      recordPractice(unit, q.lo, ok);
+      recordQuestion(unit, q.id, ok);
+      if (!S.mockSpentBad[i] && S.mockSpent[i]) recordPace(unit, q, 'mock', S.mockSpent[i]);
+    });
+    resetQState();
+    S.mockMarked = true;
+    S.mockSummary = false;
   }
 
   function isMock() { return S.mode === 'mock'; }
@@ -5368,6 +6122,11 @@
   }
 
   function settle(q) {
+    /* NOTHING IS GRADED WHILE A TIMED PAPER IS BEING SAT. The submit buttons
+       are not drawn in a mock, but a stale repaint or an Enter key is not a
+       person, and feedback before submission is the one thing a timed paper
+       must not give. */
+    if (isMock()) return rerender();
     /* A CALIBRATION RUN CANNOT BE ANSWERED UNTIL THE READER HAS COMMITTED. The
        guard is here, in the one funnel every type grades through, rather than
        in each of the eight handlers — which is where it would have to be
@@ -5560,28 +6319,13 @@
 
   function finish() {
     var checks = currentQuestions();
-    /* A mock whose clock ran out has a question OPEN — possibly fully answered
-       — that mocknext never banked. Grade it on the way out exactly as
-       mocknext would have: without this the review said "the clock ran out
-       before you reached this one" about the question the reader was looking
-       at, and their answer was discarded unmarked. The length guard means the
-       normal path (mocknext banks the last question, then calls finish) can
-       never grade it twice. */
-    if (S.mode === 'mock' && S.mockResults && S.mockResults.length === S.qIdx && checks[S.qIdx]) {
-      var qOpen = checks[S.qIdx];
-      /* The third and last banking site: the question that was open when the
-         clock ran out. It is graded here rather than by mocknext, so it is
-         timed here too — otherwise the one question a reader ran out of time on
-         is the one the pace record never sees, which is precisely backwards. */
-      bankPace(qOpen, 'mock');
-      var okOpen = gradeAnswer(qOpen);
-      var mOpen = awardMarks(qOpen);
-      S.mockMarks += mOpen.awarded; S.mockMax += mOpen.max;
-      if (okOpen) S.score++; else S.practiceMissed.push(qOpen);
-      S.mockResults.push({ id: qOpen.id, lo: qOpen.lo, correct: okOpen, given: snapshotAnswer(),
-        awarded: mOpen.awarded, max: mOpen.max });
-      recordPractice(S.practiceUnit || activeUnit(), qOpen.lo, okOpen);
-      recordQuestion(S.practiceUnit || activeUnit(), qOpen.id, okOpen);
+    /* A TIMED PAPER IS MARKED HERE, ONCE. Whether the reader submitted or the
+       clock ran out, the question on screen is saved first — it may be fully
+       answered and never left — and then the whole paper goes through
+       markPaper() in its original order. Nothing was graded before this. */
+    if (S.mode === 'mock' && !S.mockMarked) {
+      mockSaveCurrent();
+      markPaper();
     }
     var pct = checks.length ? Math.round((S.score / checks.length) * 100) : 100;
     /* Practice earns XP but records no lesson result. A practice run is not a
@@ -5696,6 +6440,7 @@
         n.addEventListener('change', function () {
           var r = +n.getAttribute('data-r');
           if (n.value === '') delete S.plPicks[r]; else S.plPicks[r] = +n.value;
+          paintMockMap();
         });
         return;
       }
@@ -5706,6 +6451,7 @@
         n.addEventListener('input', function () {
           S.egCells[n.getAttribute('data-c')] = n.value;
           S.calcCell = n.getAttribute('data-c');
+          paintMockMap();
         });
         n.addEventListener('focus', function () { S.calcCell = n.getAttribute('data-c'); });
         return;
@@ -5756,6 +6502,7 @@
             S.calcPart = pi;
             S.calcCell = null;
           }
+          paintMockMap();
         });
         if (act === 'taskinput') {
           n.addEventListener('focus', function () {
@@ -5801,7 +6548,17 @@
     /* The grade buttons sit where the flip button was a moment ago, which is
        the double-tap this guard exists for. */
     flashflip: 1, flashyes: 1, flashno: 1,
-    mocknext: 1, nextq: 1, next: 1 };
+    mocknext: 1, nextq: 1, next: 1,
+    /* "Submit and mark" sits under the finger that pressed "Review and
+       submit" a moment ago; a double tap must not mark the paper. The map's
+       own buttons (mockgo) are NOT guarded: the map does not move when a
+       question changes, so a second tap lands on the same button, and a
+       reader stepping along the map quickly must not have taps dropped. A
+       jump still starts the guard, so it protects the options below it. */
+    mockprev: 1, mockconfirm: 1,
+    /* The case's "Next step" button takes the place of "Mark step" under the
+       same finger, so a double tap must not skip the feedback it just drew. */
+    casesubmit: 1, casenext: 1 };
 
   function num(v) {
     var s = String(v == null ? '' : v).replace(/[£,\s]/g, '');
@@ -5813,7 +6570,7 @@
      read and argue with; a rule like "anything not ending in submit" is a thing
      to be surprised by. */
   var NAV_SOUNDS = {
-    open: 1, openunit: 1, next: 1, back: 1, nextq: 1, mocknext: 1,
+    open: 1, openunit: 1, next: 1, back: 1, nextq: 1, mocknext: 1, mockprev: 1, mockgo: 1,
     startpractice: 1, startmock: 1, practice: 1, retry: 1, donext: 1,
     /* Turning a card over is a move to the next step of the same card, so it
        sounds like one. Grading is not here: it makes the right-or-wrong noise
@@ -5832,11 +6589,13 @@
     /* Retiring is a decision about the pool, not a move through it, so it gets
        the flat click rather than the advance noise. */
     retire: 1, restore: 1,
+    casestart: 1, casenext: 1, caseexit: 1, casecontinue: 1, caserestart: 1, caselesson: 1,
   };
 
   function handle(act, n, evt) {
     if (GUARDED_ACTS[act] && evt && evt.isTrusted && Date.now() - lastAdvanceAt < GUARD_MS) return;
-    if (act === 'mocknext' || act === 'nextq' || act === 'next') lastAdvanceAt = Date.now();
+    if (act === 'mocknext' || act === 'nextq' || act === 'next' || act === 'mockprev' ||
+        act === 'mockgo' || act === 'mocksubmit' || act === 'casesubmit' || act === 'casenext') lastAdvanceAt = Date.now();
     var l = lessonById(S.lessonId);
     var cards = (l && l.cards) || [], checks = currentQuestions();
     var card = cards[S.cardIdx] || {};
@@ -6031,7 +6790,21 @@
     if (act === 'donext') {
       S.unit = n.getAttribute('data-unit');
       var nk = n.getAttribute('data-kind');
-      if (nk === 'lesson') { startLesson(n.getAttribute('data-id')); return rerender(); }
+      if (nk === 'lesson') {
+        /* THE LESSON MUST BELONG TO THE UNIT THE BUTTON NAMED. If it does not
+           — a stale paint, or a future regression in nextStep() — open that
+           unit's own continue target instead, and if it has none, its path.
+           Opening another unit's lesson under this unit's name is the defect
+           this guards, and it is worse than going nowhere. */
+        var nid = n.getAttribute('data-id');
+        if (!lessonById(nid) || unitOfLesson(nid) !== S.unit) {
+          var own = continueTarget(S.unit);
+          nid = own && own.lesson ? own.lesson.id : null;
+        }
+        if (nid) startLesson(nid);
+        else { S.mode = 'lesson'; S.screen = 'path'; S.lessonId = null; }
+        return rerender();
+      }
       if (nk === 'mock') { startMock(); return rerender(); }
       var nlo = n.getAttribute('data-lo');
       startPractice(nlo === 'missed' || nlo === 'refresh' || nlo === 'mix' ? nlo : +nlo);
@@ -6059,6 +6832,55 @@
       return;
     }
     if (act === 'startmock') { startMock(); return rerender(); }
+
+    /* ── The FAPS applied case ─────────────────────────────────────────────── */
+    if (act === 'casestart') {
+      if (!startCase(n.getAttribute('data-mode') === 'diag' ? 'diag' : 'full', n.getAttribute('data-from'))) return;
+      return rerender();
+    }
+    if (act === 'casesubmit') {
+      if (S.screen !== 'case' || !S.case) return;
+      markCaseStep();
+      return rerender();
+    }
+    if (act === 'casenext') {
+      if (S.screen !== 'case' || !S.case) return;
+      caseNext();
+      return rerender();
+    }
+    /* The summary of the source data is a native <details>, which opens and
+       shuts itself. This only remembers which, so a repaint keeps it. The
+       click arrives before the element toggles, so `open` is the old state. */
+    if (act === 'casesrc') {
+      if (S.case && n.parentNode) S.case.srcOpen = !n.parentNode.open;
+      return;
+    }
+    if (act === 'caseexit') { caseLeave(); return rerender(); }
+    if (act === 'casecontinue') {
+      /* From the diagnostic's summary into steps 3 and 4 of the same case,
+         keeping the two steps already marked. */
+      if (!S.case || S.case.mode !== 'diag') return;
+      S.case.mode = 'full';
+      S.case.finished = false;
+      S.case.step = caseApi().diagSteps.length;
+      caseLoadStep();
+      S.caseFocus = '#a3-case-step-h';
+      return rerender();
+    }
+    if (act === 'caserestart') {
+      var from = S.case ? S.case.from : 'practice';
+      S.case = null;
+      startCase('full', from);
+      return rerender();
+    }
+    if (act === 'caselesson') {
+      var cl = n.getAttribute('data-id');
+      if (!lessonById(cl) || unitOfLesson(cl) !== (caseApi() || {}).unit) return;
+      if (S.case && !S.case.finished) caseSaveStep();
+      S.unit = caseApi().unit;
+      startLesson(cl);
+      return rerender();
+    }
 
     /* One button, two jobs, decided by what is happening rather than by what
        the button last said — the screen repaints constantly and the label is
@@ -6230,6 +7052,12 @@
     if (act === 'plsubmit' || act === 'egsubmit') { return settle(q); }
     if (act === 'taskpick') {
       S.taskPicks[+n.getAttribute('data-p')] = +n.getAttribute('data-o');
+      /* The repaint replaces the button that was pressed; on the case, put
+         keyboard focus back on it so the reader does not start again from the
+         top of the page. */
+      if (S.screen === 'case') {
+        S.caseFocus = '[data-a3="taskpick"][data-p="' + n.getAttribute('data-p') + '"][data-o="' + n.getAttribute('data-o') + '"]';
+      }
       return rerender();
     }
     if (act === 'tasksubmit') {
@@ -6238,28 +7066,52 @@
       if (!tparts.every(partAnswered)) { S.taskNudge = true; return rerender(); }
       return settle(q);
     }
-    /* Moving on IS answering, under exam conditions. The question is graded
-       here, silently, and the reader is told nothing until the paper is over —
-       so this carries the same recording the practice path does, plus the
-       per-question result the report is built from. A question left blank
-       grades as wrong, which is what the assessment does with it. */
+    /* ── The timed paper's navigation ───────────────────────────────────────
+       Moving on is NOT answering any more. Each of these saves the question on
+       screen as a draft and grades nothing; the paper is marked once, by
+       markPaper(), when it is submitted or the clock runs out. */
     if (act === 'mocknext') {
-      /* The mock's own banking site. Nothing is revealed here, so there is no
-         settle() to hang the reading on — the time from render to "move on" IS
-         the time the question took, and the paper is strictly forward-only, so
-         each question is shown once and timed once. */
-      bankPace(q, 'mock');
-      var mCorrect = gradeAnswer(q);
-      var mMark = awardMarks(q);
-      S.mockMarks += mMark.awarded; S.mockMax += mMark.max;
-      if (mCorrect) S.score++; else S.practiceMissed.push(q);
-      S.mockResults.push({ id: q.id, lo: q.lo, correct: mCorrect, given: snapshotAnswer(),
-        awarded: mMark.awarded, max: mMark.max });
-      recordPractice(S.practiceUnit || activeUnit(), q.lo, mCorrect);
-      recordQuestion(S.practiceUnit || activeUnit(), q.id, mCorrect);
-      save();
-      if (S.qIdx === checks.length - 1) { stopMockClock(); finish(); }
-      else { S.qIdx++; resetQState(); }
+      if (!isMock() || S.mockMarked) return;
+      if (S.qIdx >= checks.length - 1) { mockSaveCurrent(); S.mockSummary = true; return rerender(); }
+      mockGo(S.qIdx + 1);
+      return rerender();
+    }
+    if (act === 'mockprev') {
+      if (!isMock() || S.mockMarked || S.qIdx <= 0) return;
+      mockGo(S.qIdx - 1);
+      return rerender();
+    }
+    if (act === 'mockgo') {
+      var gi = +n.getAttribute('data-i');
+      if (!isMock() || S.mockMarked || !(gi >= 0 && gi < checks.length)) return;
+      if (gi === S.qIdx) { S.mockSummary = false; return rerender(); }
+      mockGo(gi);
+      return rerender();
+    }
+    if (act === 'mockflag') {
+      if (!isMock() || S.mockMarked) return;
+      S.mockFlags[S.qIdx] = !S.mockFlags[S.qIdx];
+      if (!S.mockFlags[S.qIdx]) delete S.mockFlags[S.qIdx];
+      return rerender();
+    }
+    if (act === 'mockmap') { S.mockMapOpen = !S.mockMapOpen; return rerender(); }
+    if (act === 'mocksubmit') {
+      if (!isMock() || S.mockMarked) return;
+      mockSaveCurrent();
+      S.mockSummary = true;
+      return rerender();
+    }
+    if (act === 'mockback') {
+      if (!isMock() || S.mockMarked) return;
+      S.mockSummary = false;
+      /* Back to the question that was open, as it was left. */
+      restoreAnswer(S.mockDrafts[S.qIdx]);
+      return rerender();
+    }
+    if (act === 'mockconfirm') {
+      if (!isMock() || S.mockMarked || !S.mockSummary) return;
+      stopMockClock();
+      finish();
       return rerender();
     }
     /* Toggling the retirement does not advance and does not grade — it repaints
@@ -6368,6 +7220,9 @@
     home: function () {
       stopMockClock();
       stopSpeaking();
+      /* A part-done case keeps what has been typed into the step on screen, so
+         the practice screen can offer to continue it. */
+      if (S.screen === 'case' && caseInProgress()) caseSaveStep();
       /* The header's Home button leaves a mock outright, so the guard must not
          survive it: left set, it would reappear over the path the next time
          anything repainted, asking about a paper that no longer exists. */
@@ -6381,7 +7236,10 @@
     /* Speech is cancelled here for exactly the reason the clock is: it outlives
        the screen that started it. Switch subject mid-card without this and a
        voice goes on reading VAT legislation over Français. */
-    suspend: function () { stopMockClock(); stopSpeaking(); S.confirmExit = false; },
+    suspend: function () {
+      stopMockClock(); stopSpeaking(); S.confirmExit = false;
+      if (S.screen === 'case' && caseInProgress()) caseSaveStep();
+    },
     /* ── The header's Home button, asked before it acts ───────────────────────
        app.js owns the header and cannot know whether leaving costs anything —
        only this module knows a timed paper is on screen. Returns true when it

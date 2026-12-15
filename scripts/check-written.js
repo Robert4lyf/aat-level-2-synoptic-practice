@@ -126,6 +126,7 @@ const LEVEL3 = (() => {
             if (!D3.nodes(el, 'mocknext').length) break;
             D3.click(el, 'mocknext');
           }
+          D3.submitMock(el);
           if (k > longest) longest = k;
           if (k >= WALK_LIMIT) unfinished++;
         }

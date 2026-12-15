@@ -95,6 +95,14 @@ const LEVELS = [
       const u = units(store, key);
       return Object.keys(u).reduce((n, k) => n + Object.keys((u[k] || {}).qs || {}).length, 0);
     },
+    /* LEVEL 3 MARKS ONCE, ON SUBMIT. Its timed paper can be moved round
+       freely — back, jump, flag — so nothing is graded or recorded until the
+       paper is submitted or the clock runs out. Walking out therefore records
+       NOTHING, and the dialog has to say exactly that; Level 1 still banks
+       each answer as it passes, and its dialog says that instead. */
+    recordsOnSubmit: true,
+    keeps: /nothing on this paper has been marked or added to your practice record/,
+    submit(D, el) { if (D.nodes(el, 'mockconfirm').length) D.click(el, 'mockconfirm'); },
   },
   {
     name: 'Level 1',
@@ -158,6 +166,7 @@ for (const L of LEVELS) {
   const text = t.el.innerHTML.replace(/<[^>]*>/g, ' ').toLowerCase();
   ok(/will be lost/.test(text), `${L.name}: the dialog says progress will be lost`);
   ok(/cannot be resumed/.test(text), `${L.name}: the dialog says a mock cannot be resumed`);
+  if (L.keeps) ok(L.keeps.test(text), `${L.name}: and says nothing has been marked or recorded yet`);
 
   /* Two ways out, and they are different actions. This caught nothing when it
      was written; it exists because a copy-paste that pointed both buttons at
@@ -191,9 +200,15 @@ for (const L of LEVELS) {
     const rec = L.mockRec(s.store, key);
     ok(rec.mocks === 0, `${L.name}: a paper walked out of does not count as a mock sat`);
     ok(!rec.mockBest, `${L.name}: a paper walked out of does not move the best score`);
-    ok(answeredBefore === 3, `${L.name}: the three questions answered were recorded as they passed`);
-    ok(L.answered(s.store, key) === 3,
-      `${L.name}: leaving keeps the questions already answered — as the dialog promises`);
+    if (L.recordsOnSubmit) {
+      ok(answeredBefore === 0, `${L.name}: nothing is recorded while the paper is being sat (${answeredBefore})`);
+      ok(L.answered(s.store, key) === 0,
+        `${L.name}: leaving records nothing — as the dialog says (${L.answered(s.store, key)})`);
+    } else {
+      ok(answeredBefore === 3, `${L.name}: the three questions answered were recorded as they passed`);
+      ok(L.answered(s.store, key) === 3,
+        `${L.name}: leaving keeps the questions already answered — as the dialog promises`);
+    }
   }
 
   /* ── Only a mock is guarded ─────────────────────────────────────────────── */
@@ -235,6 +250,7 @@ for (const L of LEVELS) {
     D.click(s.el, 'exit');
     let n = 0;
     while (D.nodes(s.el, 'mocknext').length && n < 200) { D.click(s.el, 'mocknext'); n++; }
+    if (L.submit) L.submit(D, s.el);
     ok(n > 0, `${L.name}: the paper could be answered out`);
     ok(!has(s.el), `${L.name}: a paper that finishes under the dialog clears it`);
     ok(!D.nodes(s.el, 'exitconfirm').length,

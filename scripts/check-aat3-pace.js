@@ -356,6 +356,9 @@ try {
     click(ctx.el, 'mocknext');
     if (++sat > 200) throw new Error('the mock never finished');
   }
+  /* The last "Next" opens the submit summary; the paper is marked — and the
+     pace banked, once per question — on "Submit and mark". */
+  click(ctx.el, 'mockconfirm');
   ok(sat > 5, 'the mock really was sat, so this proves something');
   const p = pace(ctx, 'tpfb');
   eq(cell(p, 'byMode', 'mock').n, sat, 'every question in the paper was timed, under the mock mode');

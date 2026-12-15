@@ -174,6 +174,8 @@ function sit(unitKey, how) {
     if (!D.nodes(ctx.el, 'mocknext').length) break;
     D.click(ctx.el, 'mocknext');
   }
+  /* The last "Next" opens the submit summary; "Submit and mark" marks it. */
+  D.submitMock(ctx.el);
   return Object.assign(ctx, { seen });
 }
 
@@ -245,6 +247,7 @@ function maxMarksOf(q) {
     if (!D.nodes(el, 'mocknext').length) break;
     D.click(el, 'mocknext');
   }
+  D.submitMock(el);
   ok(n >= 10, `a bank with no tasks still draws a full paper (got ${n})`);
 }
 
@@ -523,6 +526,7 @@ function countOf(html, re) { return (html.match(re) || []).length; }
       if (!D.nodes(ctx.el, 'mocknext').length) break;
       D.click(ctx.el, 'mocknext');
     }
+    D.submitMock(ctx.el);
   }
   ok(!!found, `a mock paper carries a task with a grid on it (${papers} papers drawn of ${ATTEMPTS})`);
   if (found) {

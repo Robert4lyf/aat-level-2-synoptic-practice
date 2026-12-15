@@ -546,6 +546,7 @@ PLAYERS.forEach(pl => {
       if (!D.nodes(el, 'mocknext').length) break;
       D.click(el, 'mocknext');
     }
+    if (D.nodes(el, 'mockconfirm').length) D.click(el, 'mockconfirm');
     const pct = Number((el.innerHTML.match(/(\d+)%/) || [])[1]);
 
     if (right) {

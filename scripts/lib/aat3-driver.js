@@ -217,6 +217,9 @@ function loadUI(store) {
   const buaw = require(path.join(ROOT, 'aat3-buaw-data.js'));
   M.AAT3_BUAW_PATH = buaw.AAT3_BUAW_PATH;
   M.AAT3_BUAW_PRACTICE = buaw.AAT3_BUAW_PRACTICE;
+  /* The FAPS applied case: without it the lesson's next action and the
+     practice screen's case panel are simply not drawn. */
+  M.AAT3_FAPS_CASE = require(path.join(ROOT, 'aat3-faps-case.js')).AAT3_FAPS_CASE;
   /* The glossary is a hard dependency the same way the banks are: without it
      the glossary screen renders empty and every assertion about it would pass
      by never running. */
@@ -233,4 +236,14 @@ function seedRandom(seed) {
   return () => { Math.random = real; };
 }
 
-module.exports = { ROOT, STORE_KEY, fakeStore, fakeEl, nodes, click, answerCurrent, loadUI, seedRandom };
+/* A timed paper is no longer finished by walking off its last question: the
+   last "Next" opens the submit summary, and only "Submit and mark" marks it.
+   Walkers that used to end on the result screen call this after their loop.
+   Returns true if it submitted. */
+function submitMock(el) {
+  if (!nodes(el, 'mockconfirm').length) return false;
+  click(el, 'mockconfirm');
+  return true;
+}
+
+module.exports = { ROOT, STORE_KEY, fakeStore, fakeEl, nodes, click, answerCurrent, loadUI, seedRandom, submitMock };

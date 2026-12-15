@@ -268,3 +268,15 @@ jobs:
         env:
           REQUIRE_PLAYWRIGHT: '1'
         run: npm run check:tab-contrast
+      - name: Check the units-screen shortcut opens the lesson it names, in the unit it names
+        env:
+          REQUIRE_PLAYWRIGHT: '1'
+        run: npm run check:dashboard
+      - name: Check the Level 3 timed practice paper's claims, question map, one-pass marking and phone layout
+        env:
+          REQUIRE_PLAYWRIGHT: '1'
+        run: npm run check:aat3-navigator
+      - name: FAPS applied case and diagnostic
+        env:
+          REQUIRE_PLAYWRIGHT: '1'
+        run: npm run check:aat3-case

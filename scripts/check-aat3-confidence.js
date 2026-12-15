@@ -427,6 +427,7 @@ try {
     click(m.el, 'mocknext');
     if (++sat > 200) throw new Error('the mock never finished');
   }
+  if (nodes(m.el, 'mockconfirm').length) click(m.el, 'mockconfirm');
   ok(sat > 5, 'the mock really was sat, so this proves something');
   ok(!sawControl,
     'a mock asked how sure the reader was — nothing is revealed there, so there is no moment ' +
